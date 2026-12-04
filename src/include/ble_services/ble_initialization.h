@@ -108,9 +108,9 @@ int ble_init(void);
  *   bytes 6.. : n_samples * int16 LE
  *
  * Envelope mode (n_samples=64): 32 interleaved (min, max) pairs covering the
- *   60 ms block - 134 bytes total.
+ *   60 ms of audio - 134 bytes total.
  * Decimation fallback (n_samples=32): every-30th-sample decimation of the same
- *   block - 70 bytes total. Firmware picks the mode via wave_fallback_active().
+ *   60 ms - 70 bytes total. Firmware picks the mode via wave_fallback_active().
  */
 void send_pcm_wave(const int16_t* samples, uint16_t n_samples);
 
