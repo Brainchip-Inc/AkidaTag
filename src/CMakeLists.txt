@@ -68,6 +68,7 @@ target_sources(app PRIVATE
 	core/boot_manager.c
 	core/littlefs_storage.c
 	core/common/kws_config.c
+	core/common/kws_app.cpp
 )
 if(CONFIG_CAMERA_ENABLE_THREAD)
     target_sources(app PRIVATE

@@ -48,7 +48,7 @@ kws_cfg_err_t kws_config_reset_to_defaults(void);
  * written (excluding NUL) on success, negative on error. */
 int kws_config_format(kws_param_id_t id, char* out_buf, size_t out_len);
 
-/* Main.cpp calls this once, right after start_dmic_audio_proc() has fired.
+/* kws_app.cpp calls this once, right after start_dmic_audio_proc() has fired.
  * Before this call, kws_config_set_from_string() / _reset_to_defaults()
  * skip the stop/start DMIC dance because the hardware isn't running yet. */
 void kws_config_notify_dmic_started(void);

@@ -7,6 +7,14 @@
 extern "C" {
 #endif
 
+/* Program the model stored in LittleFS onto the AKD1500 and start the KWS
+ * pipeline. Called once at boot, after storage, settings and BLE are up.
+ *
+ * Returns 0 on success, or -1 when no valid model is stored or it cannot be
+ * programmed. The pipeline then starts with the first model installed over
+ * BLE. */
+int kws_app_init(void);
+
 /* Start the KWS inference pipeline. Triggers the DMIC, resets smoothing /
  * DC-filter state, sets cur_kws_edge_state = STATE_INFERENCE, and notifies
  * kws_config so parameter setters will bounce the DMIC again.

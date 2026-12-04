@@ -90,7 +90,7 @@ extern uint8_t app_start_flag;
  */
 extern uint8_t current_stream_flag;
 
-/* Access in main.c, and variable changes based on info.yaml */
+/* Loaded model metadata, set by kws_app.cpp from the model's info.yaml */
 extern model_meta_t kws_meta;
 extern model_data_meta_t kws_data_meta;
 extern uint32_t g_num_classes;

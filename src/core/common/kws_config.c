@@ -17,7 +17,7 @@ LOG_MODULE_REGISTER(kws_config, CONFIG_LOG_DEFAULT_LEVEL);
 
 /* Globals owned by other translation units. rms_threshold and
  * speech_active_time_ms are declared extern in audio_processor.h but the rest
- * live in main.cpp and have no existing header — declare them here. */
+ * live in kws_app.cpp and have no existing header, so declare them here. */
 extern int rms_threshold;
 extern int speech_active_time_ms;
 extern uint32_t kws_debounce_time;
@@ -25,7 +25,7 @@ extern float smoothing_alpha;
 extern float score_threshold;
 extern int chiming_threshold;
 
-/* From main.cpp — clears smoothed_scores[] and chiming_counters[]. Declared
+/* From kws_app.cpp: clears smoothed_scores[] and chiming_counters[]. Declared
  * extern "C" at the definition site so C linkage is fine. */
 extern void reset_stale_inference_data(void);
 
@@ -50,7 +50,7 @@ static bool fw_ver_loaded = false;
 /* Tracks whether the DMIC has been kicked off by start_dmic_audio_proc().
  * Parameter setters must only stop/start the DMIC once it's actually running
  * — during kws_config_init() the hardware hasn't been configured yet. Flipped
- * by kws_config_notify_dmic_started(), which main.cpp calls after DMIC init. */
+ * by kws_config_notify_dmic_started(), which kws_app.cpp calls after DMIC init. */
 static bool dmic_running = false;
 
 void kws_config_notify_dmic_started(void) {

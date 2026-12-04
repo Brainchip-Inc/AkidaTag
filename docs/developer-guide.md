@@ -22,7 +22,7 @@ If you only want to run the demos from your phone, read the [user guide](user-gu
 ├── src/                 The firmware. Source directory of the demo_apps application.
 │   ├── apps/demo_apps/  main.cpp, the app's Kconfig fragment and its sample inputs
 │   ├── boards/          The AkidaTag board definition, with one devicetree overlay per hardware revision
-│   ├── core/            SPI to the AKD1500, its flash, BLE services, audio, LEDs, battery, boot manager
+│   ├── core/            Keyword spotting, AKD1500 SPI and flash, BLE services, audio, LEDs, battery, boot manager
 │   ├── deps/            Imported code: the Akida engine, FlatBuffers headers, kissfft (see deps/VENDORING.md)
 │   ├── include/         Headers
 │   ├── sysbuild/        MCUboot configuration and overlays
@@ -337,16 +337,16 @@ from the last one the board accepted through the app.
 the watchdog, initialises the board's GPIOs, button, power rails and battery monitoring, starts
 the LED thread, confirms the running image to MCUboot, loads the persisted keyword spotting
 parameters, brings up the model transfer service and Bluetooth, initialises the AKD1500 and its
-flash, mounts LittleFS, starts the battery and current-monitor threads, and then loads and
-programs the stored model. If any model check fails it returns early, leaving Bluetooth and the
-shell running with no model loaded.
+flash, mounts LittleFS, starts the battery and current-monitor threads, and then calls
+`kws_app_init()` to load and program the stored model. If any model check fails it returns
+early, leaving Bluetooth and the shell running with no model loaded.
 
 The application is a set of threads around that:
 
 | Thread                             | Where                                                    | What it does                                                                                                                                                                                  |
 | ---------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Audio capture                      | `src/core/interface/audio/pdm_mic.c`                     | Captures 16 kHz mono PCM in 20 ms blocks, computes MFCC features (`src/core/common/audio`), feeds the keyword spotting pipeline, and streams the microphone envelope to the phone when asked. |
-| Keyword spotting and edge learning | `src/apps/demo_apps/main.cpp`                            | Dequantised inference on the AKD1500, softmax, EMA smoothing, a chiming counter that fires a detection, and the edge learning state machine (inference, class selection, learning).           |
+| Keyword spotting and edge learning | `src/core/common/kws_app.cpp`                            | Dequantised inference on the AKD1500, softmax, EMA smoothing, a chiming counter that fires a detection, and the edge learning state machine (inference, class selection, learning).           |
 | LED indication                     | `src/core/interface/led/led_init.c`                      | Drives the two LEDs from a single state variable; the table in the user guide is derived from it.                                                                                             |
 | CLI worker                         | `main.cpp`                                               | Feeds the watchdog when every monitored thread is healthy, and streams the battery state to the phone once a second while the app is on its main page.                                        |
 | Battery and current                | `src/core/interface/battery`, `fuel_gauge`, `current_ic` | AkidaTag board only: the BQ27427 fuel gauge, the charger status pins, and the two INA190 rails.                                                                                               |
@@ -392,6 +392,9 @@ the application the phone named.
 
 **Sensors and services** are already wrapped: the microphone (`pdm_mic.c`), the IMU (`imu.c`),
 the SPI camera (`spi_camera.c`), and the AKD1500 (`akida.cpp` in `src/core/common/inference`).
+Keyword spotting and edge learning are in `src/core/common/kws_app.cpp`, behind `kws_app.h`.
+Another application starts them with `kws_app_init()` and supplies its own `kws_inputs.h`, the
+keyword labels and a sample input, as `demo_apps` does under `sample_input/kws/`.
 Sample inputs for a model go under `src/apps/<name>/sample_input/`.
 
 **Test it.** `./scripts/run.sh -d -t` runs the hardware-in-the-loop test over the console (device
