@@ -796,6 +796,10 @@ extern "C" int kws_app_stop(void) {
 extern "C" bool kws_app_is_running(void) {
     return kws_app_running;
 }
+
+extern "C" bool kws_app_edge_learning_supported(void) {
+    return is_el_model != 0;
+}
 /**
  * @brief Initialize the learn weights memory
  *

@@ -35,6 +35,11 @@ int kws_app_stop(void);
 /* True when the pipeline is currently running. */
 bool kws_app_is_running(void);
 
+/* True when the model programmed on the AKD1500 supports edge learning, which
+ * is when edge learning commands are accepted. False when no model is
+ * programmed. */
+bool kws_app_edge_learning_supported(void);
+
 #ifdef __cplusplus
 }
 #endif

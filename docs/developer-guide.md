@@ -385,10 +385,10 @@ description and a size, and today those are the constants `app_name`, `descripti
 demo type: `keyword`, `anomaly`, `imu` or `vision`; anything else is treated as `keyword`. The type
 decides the icon and the dashboard the app draws. `CMD_APP_INFO` (`app_info()`) answers with the
 model name, the input shape, the number of classes and the keyword list for the _More
-Information_ panel. _Run Application_ sends `CMD_DEPLOY_START`, which calls `kws_app_start()`,
-and detections reach the phone through `send_event()`. To offer a second demo, extend
-`app_display()` to send another triple, and make the deploy, stop and info commands dispatch on
-the application the phone named.
+Information_ panel, and whether the model supports edge learning. _Run Application_ sends
+`CMD_DEPLOY_START`, which calls `kws_app_start()`, and detections reach the phone through
+`send_event()`. To offer a second demo, extend `app_display()` to send another triple, and make
+the deploy, stop and info commands dispatch on the application the phone named.
 
 **Sensors and services** are already wrapped: the microphone (`pdm_mic.c`), the IMU (`imu.c`),
 the SPI camera (`spi_camera.c`), and the AKD1500 (`akida.cpp` in `src/core/common/inference`).
@@ -432,7 +432,7 @@ multi-frame response. The phone always sends single frames.
 | `CMD_DEVICE_INFO`                       | 1      | Five frames: manufacturer, type, version, firmware, and the 16-hex-character device serial. The first four are constants in the firmware.                                                                                                                                                                                           |
 | `CMD_APPS`                              | 2      | Three frames: application name, description, size. Also marks the phone as being on its main page, which starts the once-a-second battery stream.                                                                                                                                                                                   |
 | `CMD_CONFIG`                            | 4      | `4:GET` returns six frames, one parameter each, as `4:<name>:<value>`; `4:<id>:<value>` sets one and answers `4:<id>:OK` or `4:<id>:ERR:<ID or RANGE or PARSE or NVS>`; `4:RESET` restores the defaults and returns the snapshot. The ids are 0 rms, 1 debounce, 2 smoothing alpha, 3 score threshold, 4 chiming, 5 speech timeout. |
-| `CMD_APP_INFO`                          | 5      | Four frames: model name, input shape, number of classes, keywords separated by `;`.                                                                                                                                                                                                                                                 |
+| `CMD_APP_INFO`                          | 5      | Five frames: model name, input shape, number of classes, keywords separated by `;`, and `1` when the model supports edge learning or `0` when it does not or no model is loaded.                                                                                                                                                    |
 | `CMD_RESET`                             | 7      | Acknowledges, then restarts the board.                                                                                                                                                                                                                                                                                              |
 | `CMD_DEPLOY_START`                      | 8      | Starts keyword spotting and acknowledges with `8:170`. Detections then arrive as `8:<keyword>,<confidence>`.                                                                                                                                                                                                                        |
 | `CMD_STREAM_START`                      | 9      | Starts the microphone envelope stream: binary notifications, one per 60 ms of audio, with the header `'B'`, `0x0C`, a 16-bit sequence number and a 16-bit sample count, then 32 (min, max) pairs; a 32-sample decimated form is sent when the link cannot carry the full one.                                                       |

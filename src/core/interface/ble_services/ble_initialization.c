@@ -548,7 +548,8 @@ static void app_display(void) {
  * - Frame 1: MF-START - Model name ("DS_CNN")
  * - Frame 2: MF-MID   - Input shape ("X x Y x Z")
  * - Frame 3: MF-MID   - Number of user-visible classes
- * - Frame 4: MF-LAST  - Keyword list, ';'-delimited (kws_new_tags[0..9])
+ * - Frame 4: MF-MID   - Keyword list, ';'-delimited (kws_new_tags[0..9])
+ * - Frame 5: MF-LAST  - 1 if the loaded model supports edge learning, else 0
  *
  * @retval None
  */
@@ -595,7 +596,7 @@ static void app_info(void) {
     }
     frame_index++;
 
-    /* Frame 4: MF-LAST - keyword list "kw0;kw1;...;kw9" from kws_new_tags[0..9]
+    /* Frame 4: MF-MID - keyword list "kw0;kw1;...;kw9" from kws_new_tags[0..9]
      */
     int off = snprintf(data_part, sizeof(data_part), "%d:", CMD_APP_INFO);
     for (int i = 0; i < 10 && off < (int)sizeof(data_part); i++) {
@@ -603,6 +604,18 @@ static void app_info(void) {
                         (i == 9) ? ",\r" : ";");
     }
     data_len = off;
+    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_MF_MID, frame_index, data_len, data_part);
+    LOG_INF("  Frame %d: data=\"%s\" (len=%d)\n", frame_index + 1, data_part, data_len);
+    err = send_frame(frame);
+    if (err) {
+        LOG_ERR("Failed to send frame %d (err %d)", frame_index + 1, err);
+        return;
+    }
+    frame_index++;
+
+    /* Frame 5: MF-LAST - edge learning support of the loaded model */
+    data_len = snprintf(data_part, sizeof(data_part), "%d:%d,\r", CMD_APP_INFO,
+                        kws_app_edge_learning_supported() ? 1 : 0);
     snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_MF_LAST, frame_index, data_len, data_part);
     LOG_INF("  Frame %d: data=\"%s\" (len=%d)\n", frame_index + 1, data_part, data_len);
     err = send_frame(frame);
