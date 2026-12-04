@@ -1764,10 +1764,12 @@ static void generate_augmented_input(float captured[][SPECTROGRAM_RES], int keyw
     else
         target_start = (aug_index * available_padding) / (num_augs - 1);
 
-    if (target_start < 0)
-        target_start = 0;
+    /* Clamp at zero last: for a keyword longer than the window the upper bound
+     * is negative, and the copy below keeps its first SPECTROGRAM_COUNT frames. */
     if (target_start + keyword_len > SPECTROGRAM_COUNT)
         target_start = SPECTROGRAM_COUNT - keyword_len;
+    if (target_start < 0)
+        target_start = 0;
 
     /* --- Determine augmentation type (cycle through 8 types) --- */
     int aug_type = aug_index % LEARN_NUM_AUG_TYPES;
