@@ -134,8 +134,6 @@ static uint32_t cur_kws_edge_novel_class = KWS_EDGE_NOVEL_CLASS_BASE_ID;
 
 static bool is_kws_inference_started = false;
 
-static bool kws_threads_suspended = false;
-
 /** learn weights size */
 static uint32_t mesh_learn_weights_size = 0;
 
@@ -394,8 +392,10 @@ class AkdWakeScope {
 };
 
 /** Work items for structured learning */
-static struct k_work_delayable learn_speech_end_work;
-static struct k_work learn_process_work;
+static void learn_speech_end_handler(struct k_work* work);
+static void learn_process_handler(struct k_work* work);
+static K_WORK_DELAYABLE_DEFINE(learn_speech_end_work, learn_speech_end_handler);
+static K_WORK_DEFINE(learn_process_work, learn_process_handler);
 
 /* The single writer of cur_kws_edge_state.
  *
@@ -466,8 +466,6 @@ static bool akd_learn_wake_take(void) {
 }
 
 /** Forward declarations for structured learning */
-static void learn_speech_end_handler(struct k_work* work);
-static void learn_process_handler(struct k_work* work);
 static void complete_structured_learning(void);
 /* Forward declarations */
 static void learn_utterance_complete(void);
@@ -824,12 +822,12 @@ static void init_learn_weights_mem(uint32_t layer_mem_size) {
         saved_learn_weights_ptr->learn_weights_data.learn_weights_size;
 }
 
-static struct k_work_delayable switch_delayed_work;
+static K_WORK_DELAYABLE_DEFINE(switch_delayed_work, switch_learning_delayed);
 
 /* Learning-specific async work items for interrupt-driven augmentation chaining
  */
-static struct k_work akd_learn_fetch_work;
 static void akd_learn_fetch_handler(struct k_work* work);
+static K_WORK_DEFINE(akd_learn_fetch_work, akd_learn_fetch_handler);
 
 static void switch_learning_delayed(struct k_work* work) {
     ARG_UNUSED(work);
@@ -858,10 +856,6 @@ static void switch_learning_delayed(struct k_work* work) {
         saved_speech_active_time_ms = speech_active_time_ms;
         speech_active_time_ms = LEARN_SPEECH_ACTIVE_TIME_MS;
 
-        k_work_init_delayable(&learn_speech_end_work, learn_speech_end_handler);
-        k_work_init(&learn_process_work, learn_process_handler);
-        k_work_init(&akd_learn_fetch_work, akd_learn_fetch_handler);
-
         /* Start polling for silence timeout */
         k_work_reschedule(&learn_speech_end_work, K_MSEC(LEARN_SPEECH_END_GAP_MS));
 
@@ -876,8 +870,6 @@ static void switch_learning_delayed(struct k_work* work) {
      * The structured learning flow manages its own timeouts via
      * learn_speech_end_work. */
 }
-
-static struct k_work enter_learn_select_work;
 
 /* The inference -> learn_select transition, on the system workqueue.
  *
@@ -900,6 +892,8 @@ static void enter_learn_select_handler(struct k_work* work) {
     kws_set_edge_state(STATE_LEARN_SELECT);
     LOG_INF("inference -> learn_select");
 }
+
+static K_WORK_DEFINE(enter_learn_select_work, enter_learn_select_handler);
 
 static void switch_mode(int mode) {
     switch (cur_kws_edge_state) {
@@ -1016,42 +1010,55 @@ static void read_learn_weights_from_flash(void) {
     }
 }
 
+/* Size the learned weights buffers for the edge learning model just programmed
+ * and apply the weights learned earlier, if flash holds any. Returns SUCCESS,
+ * or -EFAILURE when the buffers cannot be allocated. */
+static int setup_edge_learning(void) {
+    mesh_learn_weights_size = akida_learn_mem_size();
+
+    LOG_INF("mesh_learn_weights_size = %" PRIu32, mesh_learn_weights_size);
+
+    // Free any prior allocation to avoid memory leak on re-init
+    if (saved_learn_weights_ptr) {
+        delete[] reinterpret_cast<uint8_t*>(saved_learn_weights_ptr);
+        saved_learn_weights_ptr = NULL;
+        learn_weights_buff_ptr = NULL;
+    }
+    if (base_labels_wts_ptr) {
+        delete[] base_labels_wts_ptr;
+        base_labels_wts_ptr = NULL;
+    }
+
+    // allocating memory for structure (this will hold crc, size etc ) + learn
+    // weights data together to place them in contiguous locations
+    saved_learn_weights_ptr = reinterpret_cast<saved_learn_weights*>(
+        new uint8_t[sizeof(saved_learn_weights) + mesh_learn_weights_size]);
+
+    base_labels_wts_ptr = new uint8_t[mesh_learn_weights_size];
+
+    if ((saved_learn_weights_ptr == NULL) || (base_labels_wts_ptr == NULL)) {
+        LOG_ERR(
+            "dynamic memory allocation failed for weights data and hence "
+            "application is not running ");
+        return -EFAILURE;
+    }
+    // initialize the learn_weights_mem structure
+    reset_saved_weights();
+
+    read_learn_weights_from_flash();
+    return SUCCESS;
+}
+
+/* Prepare the model just programmed and, the first time a model is programmed,
+ * start the inference pipeline. Runs on every model install, at boot and over
+ * BLE, so an edge learning model installed after another model is set up
+ * too. */
 static int initiate_kws_inference(uint8_t is_el_model_l) {
-    if (is_el_model_l) {
-        k_work_init(&enter_learn_select_work, enter_learn_select_handler);
-        k_work_init_delayable(&switch_delayed_work, switch_learning_delayed);
-        mesh_learn_weights_size = akida_learn_mem_size();
-
-        LOG_INF("mesh_learn_weights_size = %" PRIu32, mesh_learn_weights_size);
-
-        // Free any prior allocation to avoid memory leak on re-init
-        if (saved_learn_weights_ptr) {
-            delete[] reinterpret_cast<uint8_t*>(saved_learn_weights_ptr);
-            saved_learn_weights_ptr = NULL;
-            learn_weights_buff_ptr = NULL;
-        }
-        if (base_labels_wts_ptr) {
-            delete[] base_labels_wts_ptr;
-            base_labels_wts_ptr = NULL;
-        }
-
-        // allocating memory for structure (this will hold crc, size etc ) + learn
-        // weights data together to place them in contiguous locations
-        saved_learn_weights_ptr = reinterpret_cast<saved_learn_weights*>(
-            new uint8_t[sizeof(saved_learn_weights) + mesh_learn_weights_size]);
-
-        base_labels_wts_ptr = new uint8_t[mesh_learn_weights_size];
-
-        if ((saved_learn_weights_ptr == NULL) || (base_labels_wts_ptr == NULL)) {
-            LOG_ERR(
-                "dynamic memory allocation failed for weights data and hence "
-                "application is not running ");
-            return -EFAILURE;
-        }
-        // initialize the learn_weights_mem structure
-        reset_saved_weights();
-
-        read_learn_weights_from_flash();
+    if (is_el_model_l && setup_edge_learning() != SUCCESS) {
+        return -EFAILURE;
+    }
+    if (is_kws_inference_started) {
+        return SUCCESS;
     }
 
     kws_set_edge_state(STATE_INFERENCE);
@@ -1061,6 +1068,7 @@ static int initiate_kws_inference(uint8_t is_el_model_l) {
     start_dmic_audio_proc();
     kws_config_notify_dmic_started();
     kws_app_running = true;
+    is_kws_inference_started = true;
     return SUCCESS;
 }
 /* Defined later in this file; forward-declared so update_model_params() can
@@ -1397,7 +1405,6 @@ extern "C" int kws_app_init(void) {
     }
 
     initiate_kws_inference(is_el_model);
-    is_kws_inference_started = true;
 
     LOG_INF("data to check : model_size %d, class %d ",
             kws_meta.info_data_len + kws_data_meta.data_length, g_num_classes);
@@ -2409,13 +2416,7 @@ extern "C" int infer(int app_index_l) {
         LOG_PRINTK("Word : %s\n",
                    (class_id >= 0 && class_id < kws_new_tags_count) ? kws_new_tags[class_id] : "?");
         kws_model_present = true;
-        if (!is_kws_inference_started) {
-            initiate_kws_inference(is_el_model);
-        } else if (kws_threads_suspended) {
-            k_thread_resume(capture_tid);
-            k_thread_resume(process_tid);
-            kws_model_present = false;
-        }
+        initiate_kws_inference(is_el_model);
     }
 
     /* [bench] consolidated per-frequency breakdown for the SPI-clock sweep. */
