@@ -111,12 +111,13 @@ int ble_init(void);
  *   60 ms of audio - 134 bytes total.
  * Decimation fallback (n_samples=32): every-30th-sample decimation of the same
  *   60 ms - 70 bytes total. Firmware picks the mode via wave_fallback_active().
+ * A frame is skipped rather than queued while the link is behind.
  */
 void send_pcm_wave(const int16_t* samples, uint16_t n_samples);
 
 /*
  * Returns true when the BLE link cannot sustain the full envelope payload
- * (small MTU or high retry rate) and the firmware should emit the smaller
+ * (small MTU or frames being skipped) and the firmware should emit the smaller
  * decimation-fallback frame instead.
  */
 bool wave_fallback_active(void);

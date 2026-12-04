@@ -45,7 +45,6 @@ LOG_MODULE_REGISTER(ble_initialization, CONFIG_LOG_DEFAULT_LEVEL);
 #define FRAME_BUFFER_SIZE 128
 #define MTU_FRAME_BUFFER_SIZE 244
 #define DATA_PART_SIZE 96
-#define SEND_FRAME_TIMEOUT_MS 100
 #define MAX_NUS_RX_BUFFER_SIZE 245
 #define NUM_STATES 3
 #ifdef CONFIG_DK_BOARD
@@ -55,11 +54,14 @@ static bool app_button_state;
 
 static struct bt_conn* current_conn = NULL;
 static bool notifications_enabled = false;
-static bool send_in_progress = false;
+
+/* NUS notifications handed to the stack that it has not yet passed to the
+ * controller. */
+static atomic_t nus_queued;
 
 /* ==================== WAVEFORM STREAM STATE ====================
  * Tracks link quality for the binary PCM-envelope stream. If the peer
- * negotiates a small MTU or the NUS retry rate climbs, the firmware
+ * negotiates a small MTU or frames start being skipped, the firmware
  * auto-downshifts from 134-byte envelope frames to 70-byte decimation
  * frames. See send_pcm_wave() and wave_fallback_active(). */
 #define WAVE_MAGIC 0x42
@@ -68,14 +70,15 @@ static bool send_in_progress = false;
 #define WAVE_DEC_N_SAMPLES 32
 #define WAVE_ENV_FRAME_LEN (WAVE_HEADER_LEN + WAVE_ENV_N_SAMPLES * 2)
 #define WAVE_DEC_FRAME_LEN (WAVE_HEADER_LEN + WAVE_DEC_N_SAMPLES * 2)
-#define WAVE_FALLBACK_RETRY_THRESHOLD 5
+#define WAVE_FALLBACK_SKIP_THRESHOLD 5
 #define WAVE_FALLBACK_WINDOW 50
 #define WAVE_RECOVER_CLEAN_FRAMES 100
 #define WAVE_MTU_MIN_FOR_ENVELOPE 140
+/* Waveform frames the stack may hold before the next one is skipped. */
+#define WAVE_MAX_QUEUED 2
 
 static bool wave_fallback = false;
 static uint16_t wave_negotiated_mtu = 23; /* default ATT MTU until exchange */
-static uint32_t nus_retry_counter = 0;
 
 /* ==================== DEVICE INFORMATION ====================
  * FOR TESTING PURPOSES ONLY - Static data for initial development
@@ -166,56 +169,28 @@ static const struct bt_data ad[] = {
 };
 
 /**
- * @brief Send a raw byte buffer over NUS with flow control.
+ * @brief Send a raw byte buffer as one NUS notification.
  *
- * Owns the send_in_progress mutex and a bounded retry loop. Shared by the
- * ASCII send_frame() path and the binary send_pcm_wave() path.
+ * Shared by the ASCII send_frame() path and the binary send_pcm_wave() path.
+ * Waits only while every ATT buffer is in use, which is the stack's own flow
+ * control.
  *
  * @param buf Pointer to bytes to send
  * @param len Number of bytes
  * @return int 0 on success, negative error code on failure
  */
 static int nus_send_raw(const uint8_t* buf, size_t len) {
-    const int max_retries = 10;
-
     if (!current_conn || !notifications_enabled) {
         return -ENOTCONN;
     }
 
-    /* Wait for previous send to complete
-       100 × 10 ms = 1000 ms */
-    int wait_count = 0;
-    while (send_in_progress && wait_count < SEND_FRAME_TIMEOUT_MS) {
-        k_sleep(K_MSEC(10));
-        wait_count++;
+    atomic_inc(&nus_queued);
+    int err = bt_nus_send(current_conn, buf, len);
+    if (err) {
+        atomic_dec(&nus_queued);
+        LOG_ERR("NUS send failed (err %d)", err);
     }
-
-    if (send_in_progress) {
-        LOG_INF("Timeout waiting for previous send\n");
-        return -EBUSY;
-    }
-
-    send_in_progress = true;
-
-    for (int i = 0; i < max_retries; i++) {
-        int err = bt_nus_send(current_conn, buf, len);
-
-        if (err == 0) {
-            return 0;
-        } else if (err == -EAGAIN || err == -ENOMEM) {
-            nus_retry_counter++;
-            LOG_INF("Retry %d/%d (err=%d)\n", i + 1, max_retries, err);
-            k_sleep(K_MSEC(50));
-        } else {
-            send_in_progress = false;
-            LOG_ERR("Fatal error %d\n", err);
-            return err;
-        }
-    }
-
-    send_in_progress = false;
-    LOG_ERR("Failed after %d retries\n", max_retries);
-    return -ETIMEDOUT;
+    return err;
 }
 
 /**
@@ -353,8 +328,11 @@ bool wave_fallback_active(void) {
  * @brief Send a binary PCM waveform frame over NUS.
  *
  * Builds the 6-byte header + int16 LE payload described in the header doc for
- * send_pcm_wave(), then hands it to nus_send_raw(). Tracks retry rate and MTU
- * across calls to flip wave_fallback between envelope and decimation modes.
+ * send_pcm_wave(), then hands it to nus_send_raw(), or skips it while the stack
+ * still holds WAVE_MAX_QUEUED earlier notifications: the audio thread calls this
+ * and must keep pace with the microphone rather than wait for the link. Tracks
+ * skips and MTU across calls to flip wave_fallback between envelope and
+ * decimation modes.
  *
  * Caller passes envelope data when n_samples=64 (32 interleaved min/max pairs)
  * or decimated samples when n_samples=32. The caller is responsible for
@@ -371,9 +349,8 @@ void send_pcm_wave(const int16_t* samples, uint16_t n_samples) {
 
     static uint8_t buf[WAVE_ENV_FRAME_LEN];
     static uint16_t seq = 0;
-    static uint32_t last_retry_snapshot = 0;
     static uint16_t frames_in_window = 0;
-    static uint16_t retries_in_window = 0;
+    static uint16_t skips_in_window = 0;
     static uint16_t clean_frames = 0;
 
     size_t frame_len = WAVE_HEADER_LEN + (size_t)n_samples * sizeof(int16_t);
@@ -388,26 +365,24 @@ void send_pcm_wave(const int16_t* samples, uint16_t n_samples) {
 
     memcpy(&buf[WAVE_HEADER_LEN], samples, (size_t)n_samples * sizeof(int16_t));
 
-    int err = nus_send_raw(buf, frame_len);
+    bool sent = atomic_get(&nus_queued) < WAVE_MAX_QUEUED && nus_send_raw(buf, frame_len) == 0;
 
-    uint32_t retry_delta = nus_retry_counter - last_retry_snapshot;
-    last_retry_snapshot = nus_retry_counter;
     frames_in_window++;
-    retries_in_window += (uint16_t)retry_delta;
-    if (err == 0 && retry_delta == 0) {
+    if (sent) {
         clean_frames++;
     } else {
+        skips_in_window++;
         clean_frames = 0;
     }
 
     if (frames_in_window >= WAVE_FALLBACK_WINDOW) {
-        if (!wave_fallback && retries_in_window > WAVE_FALLBACK_RETRY_THRESHOLD) {
-            LOG_WRN("wave: %u retries in last %u frames, downshift to decimation",
-                    retries_in_window, WAVE_FALLBACK_WINDOW);
+        if (!wave_fallback && skips_in_window > WAVE_FALLBACK_SKIP_THRESHOLD) {
+            LOG_WRN("wave: %u of the last %u frames skipped, downshift to decimation",
+                    skips_in_window, WAVE_FALLBACK_WINDOW);
             wave_fallback = true;
         }
         frames_in_window = 0;
-        retries_in_window = 0;
+        skips_in_window = 0;
     }
 
     if (wave_fallback && clean_frames >= WAVE_RECOVER_CLEAN_FRAMES &&
@@ -922,12 +897,12 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
 /**
  * @brief Callback when data has been sent via NUS
  *
- * Clears the send_in_progress flag.
+ * Counts a notification the stack has passed to the controller.
  *
  * @param conn Connection object
  */
 static void nus_sent_cb(struct bt_conn* conn) {
-    send_in_progress = false;
+    atomic_dec(&nus_queued);
 }
 
 /**
@@ -1017,6 +992,9 @@ static void connected_ble(struct bt_conn* conn, uint8_t err) {
      * The real values land once MTU exchange / link-param updates complete. */
     wave_fallback = false;
     wave_negotiated_mtu = 23;
+    /* The stack drops the sent callback of anything still queued when a link
+     * goes down, so the count cannot be carried over. */
+    atomic_set(&nus_queued, 0);
 
     /* Peripheral-initiated MTU exchange. Centrals usually initiate this on their
      * own on Android/iOS, but asking here guarantees it happens before we start
@@ -1055,7 +1033,6 @@ static void disconnected_ble(struct bt_conn* conn, uint8_t reason) {
     led_set_state(LED_STATE_NORMAL_APP);
     ble_connection_callback(BLE_NOT_CONNECTED);
     app_start_flag = FLAG_DISABLE;
-    send_in_progress = false;
     pdm_stream_flag = FLAG_DISABLE;
     event_flag = FLAG_DISABLE;
 #ifdef CONFIG_AKIDATAG_BOARD
