@@ -1471,6 +1471,10 @@ extern "C" int kws_app_init(void) {
 
     /* Step 1: read header struct only to get flash_address */
     int hdr_ret = file_transfer_read_meta_hdr_only(0, &kws_meta);
+    if (hdr_ret == 1) {
+        LOG_INF("No stored model, waiting for a model upload");
+        return -1;
+    }
     if (hdr_ret != 0) {
         LOG_ERR("Metadata header unavailable (err %d)", hdr_ret);
         return -1;
