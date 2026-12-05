@@ -157,7 +157,7 @@ clock and power commands and the `power` current-monitor commands.
 | `app show`                                     | Print the keyword spotting parameters. `app rms`, `app debounce`, `app alpha`, `app score`, `app chiming`, `app speech` set them; `app reset` restores the defaults. |
 | `app start`, `app stop`                        | Resume or halt the keyword spotting pipeline. `app stop` also drops the AKD1500 to its lowest-power state.                                                           |
 | `app verbose 1`, `app metrics 1`               | Trace the pipeline; print confidence and timing with each detection.                                                                                                 |
-| `app el 0`, `app el 1`, `app el 2`, `app el 3` | Edge learning: toggle inference and class selection, start learning, reset learned weights, select the next class.                                                   |
+| `app el 0`, `app el 1`, `app el 2`, `app el 3` | Edge learning: toggle it on and off, start learning, reset every learned class and label, select the next class.                                                     |
 | `infer kws`                                    | Run one inference on the built-in sample input.                                                                                                                      |
 | `kws_mode sync`, `kws_mode async`              | Switch the Akida API mode.                                                                                                                                           |
 | `dir`, `print_file <name>`, `mkfs`             | List, print or wipe the LittleFS file system.                                                                                                                        |
@@ -354,14 +354,16 @@ The application is a set of threads around that:
 
 The Bluetooth side is in `src/core/interface/ble_services`: `ble_initialization.c` (advertising,
 connections, the command protocol), `file_transfer.c` (the model transfer service),
-`edge_learning.c` (the edge learning service) and `battery_service.c`. The AKD1500 is reached
+`edge_learning.c` (the edge learning service), `kws_state_service.c` (the keyword spotting state
+report and class labels, `CMD_KWS_STATE`) and `battery_service.c`. The AKD1500 is reached
 through `src/core/interface/akd_nrf_spi` and `akd_spi_flash`, and driven through the committed
 Akida engine under `src/deps/akida`. `src/core/cmake/akida_engine_setup.cmake` is where
 adaptations to the engine go; never edit a tree under `src/deps`.
 
 Keyword spotting parameters live in NVS (`src/core/common/kws_config.c`), are set from the shell
 (`app ...`) or from the phone (`CMD_CONFIG`), survive restarts, and are reset to their defaults
-when the firmware version changes.
+when the firmware version changes. Edge learning class labels live in LittleFS next to the learned
+weights (`src/core/common/kws_edge_labels.c`).
 
 ## 11. Add a demo
 
@@ -386,7 +388,7 @@ demo type: `keyword`, `anomaly`, `imu` or `vision`; anything else is treated as 
 decides the icon and the dashboard the app draws. `CMD_APP_INFO` (`app_info()`) answers with the
 model name, the input shape, the number of classes and the keyword list for the _More
 Information_ panel, and whether the model supports edge learning. _Run Application_ sends
-`CMD_DEPLOY_START`, which calls `kws_app_start()`, and detections reach the phone through
+`CMD_DEPLOY_START`, which calls `kws_app_set_inference()`, and detections reach the phone through
 `send_event()`. To offer a second demo, extend `app_display()` to send another triple, and make
 the deploy, stop and info commands dispatch on the application the phone named.
 
@@ -434,14 +436,48 @@ multi-frame response. The phone always sends single frames.
 | `CMD_CONFIG`                            | 4      | `4:GET` returns six frames, one parameter each, as `4:<name>:<value>`; `4:<id>:<value>` sets one and answers `4:<id>:OK` or `4:<id>:ERR:<ID or RANGE or PARSE or NVS>`; `4:RESET` restores the defaults and returns the snapshot. The ids are 0 rms, 1 debounce, 2 smoothing alpha, 3 score threshold, 4 chiming, 5 speech timeout. |
 | `CMD_APP_INFO`                          | 5      | Five frames: model name, input shape, number of classes, keywords separated by `;`, and `1` when the model supports edge learning or `0` when it does not or no model is loaded.                                                                                                                                                    |
 | `CMD_RESET`                             | 7      | Acknowledges, then restarts the board.                                                                                                                                                                                                                                                                                              |
-| `CMD_DEPLOY_START`                      | 8      | Starts keyword spotting and acknowledges with `8:170`. Detections then arrive as `8:<keyword>,<confidence>`.                                                                                                                                                                                                                        |
+| `CMD_DEPLOY_START`                      | 8      | Starts keyword spotting and acknowledges with `8:170`. Detections then arrive as `8:<keyword>,<confidence>`, an edge learning class under its label. During edge learning it ends edge learning first, keeping what was learned.                                                                                                    |
 | `CMD_STREAM_START`                      | 9      | Starts the microphone envelope stream: binary notifications, one per 60 ms of audio, with the header `'B'`, `0x0C`, a 16-bit sequence number and a 16-bit sample count, then 32 (min, max) pairs; a 32-sample decimated form is sent when the link cannot carry the full one.                                                       |
-| `CMD_DEPLOY_STOP`                       | 10     | Stops keyword spotting, acknowledges with `10:170`.                                                                                                                                                                                                                                                                                 |
+| `CMD_DEPLOY_STOP`                       | 10     | Stops keyword spotting, acknowledges with `10:170`. During edge learning it leaves edge learning on, and keyword spotting then stays stopped when edge learning ends.                                                                                                                                                               |
 | `CMD_STREAM_STOP`                       | 11     | Stops the stream, acknowledges with `11:170`.                                                                                                                                                                                                                                                                                       |
 | `CMD_CURRENT_START`, `CMD_CURRENT_STOP` | 13, 14 | Stream and stop the current-monitor readings (AkidaTag board only).                                                                                                                                                                                                                                                                 |
+| `CMD_KWS_STATE`                         | 15     | `15:GET` returns the keyword spotting state report, which the board also sends by itself whenever the state changes; `15:LABEL:<index>:<text>` sets an edge learning class label. Described below.                                                                                                                                  |
 
 The board also notifies `-1:<soc>,<state>` once a second with the battery state while the phone
 is on its main page.
+
+**Keyword spotting state.** The board alone knows whether keyword inference runs and where edge
+learning is, so the phone mirrors its state report instead of tracking its own commands. The
+board sends the report in answer to `15:GET`, and by itself whenever a value in it changes:
+inference starting or stopping, edge learning turning on or off, a learning session starting or
+ending, the selected class changing, a class being learned, the classes being reset, a label
+changing, or a model being installed. Reports can be merged, so one report may carry several
+changes, and a report may repeat unchanged values. A report is a start frame followed by one
+frame per edge learning class, or a single frame when the model has none:
+
+```text
+<1, or 0 without classes>,0,<n>,15:<inference>,<edge>,<selected>,<count>,\r
+<2, or 3 for the last>,<i + 1>,<n>,15:<i>,<learned>,<label>,\r
+```
+
+- `inference` is 1 while keyword inference runs, and always 0 during edge learning.
+- `edge` is 0 when edge learning is off, 1 while a class is being chosen, and 2 while the
+  selected class learns.
+- `selected` is the 0-based index of the class the next learning session trains.
+- `count` is the number of edge learning classes, the model's last `num_el_classes` output
+  classes, or 0 when the loaded model cannot learn. A model declaring more than 32 is run for
+  inference only.
+- `learned` is 1 when the class holds learned data, 0 when it is empty.
+- `label` is the class's custom label, or its default `cls_<class id>`.
+
+`15:LABEL:<index>:<text>` sets the label of a class; an empty text restores the default. A label
+is 0 to 16 characters from `A-Z`, `a-z`, `0-9`, space, `-` and `_`, with no leading or trailing
+space. The board answers `15:LABEL:<index>:OK`, followed by a report, or
+`15:LABEL:<index>:ERR:<reason>`: `STATE` when the loaded model cannot learn, `INDEX`, `LEN`,
+`CHARS`, or `FS` when it could not be stored. Labels are kept in `/ext/kwslbl.bin`, next to the
+learned weights in `/ext/kwswts.bin`, and go back to the defaults when the classes are reset or
+the board discards its stored learned data, which it does when there is none or it does not fit
+the model being loaded. A detection of an edge learning class reaches the phone under its label.
 
 **Model transfer service**, UUID `f000aa00-0451-4000-b000-000000000000`: metadata
 characteristics, a control characteristic (start, abort), a data characteristic that carries an
@@ -451,11 +487,21 @@ the result codes.
 **Edge learning service**, UUID `f000bb11-0111-9000-c000-000000000000`: a command characteristic
 (`f000bb10-...`) that takes one byte, and an acknowledgement characteristic (`f000bb12-...`) that
 notifies `0xA6` when a learning session starts and `0xA7` when it completes. The four command
-values are button presses to the firmware's state machine, not instructions: 0 toggles between
-inference and class selection in either direction, 1 starts learning, 2 resets the learned
-weights, 3 selects the next class. 1 to 3 mean nothing outside class selection, and the board
-does not report its state, so the only proof it took a command is the ATT write response. A
-command is ignored with a log line when the loaded model cannot learn.
+values are button presses to the firmware's state machine, not instructions:
+
+- 0 toggles edge learning. Turning it on, from running or stopped inference, stops inference and
+  goes to class selection. Turning it off, from class selection or during learning, keeps what
+  was learned and resumes inference only if inference was running when edge learning began.
+- 1 starts learning the selected class.
+- 2 resets every learned class and every label. There is no per-class reset: the AKD1500 holds
+  the learned weights of the whole learning layer as one block, so the board can only restore
+  all of it.
+- 3 selects the next class, wrapping round.
+
+1 to 3 mean nothing outside class selection, except that 1 or 3 during learning ends the session
+early, keeping what it learned. The ATT write response only means the board received the
+command; the state report shows what it did. A command is ignored with a log line when the
+loaded model cannot learn.
 
 **Firmware update** uses the standard MCUmgr SMP service with the image, OS and statistics
 groups, so `smpmgr`, nRF Connect for Mobile and BrainChip Connect all work.
