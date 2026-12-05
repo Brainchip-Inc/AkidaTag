@@ -17,6 +17,7 @@ edge-learning flags so the firmware can store everything in LittleFS and program
 Akida from the correct flash slot.
 */
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <zephyr/bluetooth/conn.h>
@@ -30,6 +31,18 @@ Akida from the correct flash slot.
 #define MAX_MODEL_INFO_SIZE 2300
 /* Maximum length of the model name string (including null terminator) */
 #define MAX_FS_NAME_LEN 64
+
+/**
+ * @brief Model storage slots, one per use case.
+ *
+ * A package's model name selects its slot: `kws` stores into MODEL_SLOT_KWS and
+ * `fall` into MODEL_SLOT_FALL.
+ */
+enum model_slot {
+    MODEL_SLOT_KWS = 0,
+    MODEL_SLOT_FALL = 1,
+    MODEL_SLOT_COUNT,
+};
 
 /**
  * @brief Model metadata header stored in LittleFS and received via BLE.
@@ -121,13 +134,7 @@ int file_transfer_init(void);
  *
  * On success the program_info bytes are placed in @c model_transfer_buffer and
  * the model_info_hdr_crc32 is verified (CRC over header fields + info bytes).
- *
- * Typical caller pattern after return 0:
- * @code
- *   akida_program_flash(model_transfer_buffer,
- *                       (int)meta_out->info_data_len,
- *                       meta_out->flash_address);
- * @endcode
+ * model_slot_program() is the one caller that programs the AKD1500 from them.
  *
  * @param app_idx   Application slot.
  * @param meta_out  Receives the model_meta_t header fields.
@@ -197,5 +204,30 @@ int file_transfer_validate_flash_data(uint32_t flash_addr, const model_data_meta
  *         -1  mismatch or unknown name.
  */
 int file_transfer_check_model_name(int app_idx, const char* model_name);
+
+/**
+ * @brief Tell whether a slot holds a complete stored model, without touching
+ *        model_transfer_buffer.
+ *
+ * A model is complete once its header names this slot and its program data
+ * record exists; the CRCs are checked when the model is programmed.
+ *
+ * @param slot      Model slot.
+ * @param meta_out  Receives the stored header when the slot holds a model.
+ * @return true when the slot holds a complete model.
+ */
+bool file_transfer_slot_has_model(int slot, model_meta_t* meta_out);
+
+/**
+ * @brief Install the model just stored in a slot. Provided by the application.
+ *
+ * Called after a DATA transfer is stored, on the Bluetooth receive thread. It
+ * stops whatever use case runs, programs the AKD1500 from @p slot and runs one
+ * test inference.
+ *
+ * @param slot  Slot the package's model name selected.
+ * @return 0 when the AKD1500 runs the model, nonzero otherwise.
+ */
+int file_transfer_install_model(int slot);
 
 #endif /* FILE_TRANSFER_H_ */

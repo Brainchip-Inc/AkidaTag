@@ -54,7 +54,8 @@ typedef enum {
     CMD_STREAM_WAVE = 12,
     CMD_CURRENT_START = 13,
     CMD_CURRENT_STOP = 14,
-    CMD_KWS_STATE = 15
+    CMD_KWS_STATE = 15,
+    CMD_IMU_CALIBRATE = 16
 } command_type_t;
 
 /* Structure representing a parsed command frame received from the host.
@@ -157,4 +158,11 @@ typedef enum { FLAG_DISABLE = 0, FLAG_ENABLE = 1 } flag_state_t;
  * Includes the detected keyword and its confidence score.
  */
 void send_event(int cmd, const char* label, float value);
+
+/**
+ * @brief Send the IMU calibration state to the phone as "16:1" or "16:0".
+ *
+ * @param calibrated  Whether the IMU is calibrated.
+ */
+void send_imu_calibration(bool calibrated);
 #endif /* BLE_INITIALIZATION_H */

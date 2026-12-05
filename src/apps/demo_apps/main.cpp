@@ -33,6 +33,7 @@ extern "C" {
 #include "ble_services/file_transfer.h"
 #include "boot_manager.h"
 #include "error.h"
+#include "fall_app.h"
 #include "kws_app.h"
 #include "kws_config.h"
 #if IS_ENABLED(CONFIG_IMU_ENABLE_THREAD)
@@ -98,12 +99,9 @@ static void akd_dbg_wake_release(void) {
  * is what configures akd_lp awake, so by the time main() can hold anything the
  * reference already exists.
  *
- * A single release statement is the wrong shape here. main() returns early
- * whenever kws_app_init() fails, most often on a board with no model in
- * LittleFS - which is precisely the board a BLE model update exists to serve,
- * so the most common first-use path was the one that pinned the AKD1500 awake
- * for the rest of the session. A destructor cannot be bypassed by an early
- * return added later.
+ * A single release statement is the wrong shape here: a destructor cannot be
+ * bypassed by an early return added later, and an early return that skipped the
+ * release once pinned the AKD1500 awake for the rest of the session.
  *
  * release() exists because main() also returns normally, long after the boot
  * sequence is over: the success path has to hand the reference back at the
@@ -357,9 +355,10 @@ int main(void) {
                         K_FOREVER  // START SUSPENDED
         );
     k_thread_start(cli_worker_tid);
-    if (kws_app_init() != 0) {
-        return -1;
-    }
+    /* Without a stored keyword model the board still serves fall detection and
+     * model uploads. */
+    kws_app_init();
+    fall_app_init();
     /* Hand back the boot wake reference gpio_init() left held: the model is
      * programmed and the app is now idle until the first utterance. Released here
      * rather than left to the destructor so the moment is unchanged - main()
@@ -379,6 +378,16 @@ int main(void) {
     LOG_INF("NRF_CLOCK_S->HFCLKCTRL: %d", NRF_CLOCK_S->HFCLKCTRL);
 
     return 0;
+}
+
+/* Only one use case holds the AKD1500 at a time, so installing either model
+ * first stops both and waits for their inferences to finish. */
+extern "C" int file_transfer_install_model(int slot) {
+    if (slot == MODEL_SLOT_FALL) {
+        return fall_app_install();
+    }
+    fall_app_stop();
+    return kws_app_install();
 }
 
 void cli_worker_proc_thread(void* a, void* b, void* c) {

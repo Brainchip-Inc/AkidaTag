@@ -16,11 +16,9 @@
 extern volatile size_t akd_flash_offset;
 extern uint32_t buff_size;
 extern uint32_t flash_offsets[];
-extern int app_index;
 
 /* #################################################################### */
 /* These have to be defined by the application */
-extern const unsigned char* inputs[];
 extern uint32_t valid_program_data[];
 extern const unsigned char* program_info[];
 extern const int64_t program_info_len[];

@@ -71,6 +71,9 @@ target_sources(app PRIVATE
 	core/common/kws_config.c
 	core/common/kws_app.cpp
 	core/common/kws_edge_labels.c
+	core/common/model_slot.cpp
+	core/common/fall_app.cpp
+	core/interface/imu/imu.c
 )
 if(CONFIG_CAMERA_ENABLE_THREAD)
     target_sources(app PRIVATE
@@ -103,11 +106,6 @@ target_include_directories(app PRIVATE
 if(CONFIG_WDT_ENABLE)
     target_sources(app PRIVATE
         core/interface/watchdog/watchdog.c
-    )
-endif()
-if(CONFIG_IMU_ENABLE_THREAD)
-    target_sources(app PRIVATE
-        core/interface/imu/imu.c
     )
 endif()
 #
