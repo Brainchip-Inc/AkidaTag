@@ -22,6 +22,7 @@
 #include <zephyr/storage/flash_map.h>
 #include "akd_spi_flash.h"
 #include "akd_spi_flash_handler.h"
+#include "gpio/akd_wake_scope.h"
 #include "io_objects.h"
 #include "nrf_spi.h"
 
@@ -39,8 +40,8 @@ extern "C" {
 #endif
 /* gpio.h guards its own AkidaTag-only contents and provides no-op inlines for the
  * rest (akd_wake_get / akd_wake_put / akd_wake_count), so it is included for
- * both boards. The AKD1500 clock and sleep shell commands below take wake
- * references unguarded. */
+ * both boards. The AKD1500 shell commands below take wake references
+ * unguarded. */
 #include "gpio/gpio.h"
 #ifdef CONFIG_AKIDATAG_BOARD
 #include "battery/battery.h"
@@ -452,6 +453,7 @@ static int cmd_akida_rd(const struct shell* sh, size_t argc, char** argv) {
         return -EINVAL;
     }
     uint32_t addr = strtoul(argv[1], NULL, 0);
+    AkdWakeScope akd_wake;
     shell_print(sh, "AKD[0x%08X] = 0x%08X", addr, akd_reg_rd(addr));
     return 0;
 }
@@ -464,6 +466,7 @@ static int cmd_akida_wr(const struct shell* sh, size_t argc, char** argv) {
     }
     uint32_t addr = strtoul(argv[1], NULL, 0);
     uint32_t val = strtoul(argv[2], NULL, 0);
+    AkdWakeScope akd_wake;
     akd_reg_wr(addr, val);
     shell_print(sh, "AKD[0x%08X] <= 0x%08X (readback 0x%08X)", addr, val, akd_reg_rd(addr));
     return 0;
@@ -572,6 +575,7 @@ static int cmd_akd_pll_on(const struct shell* sh, size_t argc, char** argv) {
     if (kws_app_is_running()) {
         kws_app_stop();
     }
+    AkdWakeScope akd_wake;
     akd_spi_set_frequency(1400000);
     (void)akd_reg_rd(AKD_DEVICE_ID_REG);
 
@@ -688,6 +692,7 @@ static int cmd_akd_clkref(const struct shell* sh, size_t argc, char** argv) {
 static int cmd_akd_rdtest(const struct shell* sh, size_t argc, char** argv) {
     uint32_t count = (argc >= 2) ? strtoul(argv[1], NULL, 0) : 100;
     uint32_t bad = 0, sample = 0;
+    AkdWakeScope akd_wake;
     uint32_t first = akd_reg_rd(AKD_DEVICE_ID_REG);
     for (uint32_t i = 0; i < count; i++) {
         uint32_t v = akd_reg_rd(AKD_DEVICE_ID_REG);
@@ -717,6 +722,7 @@ static int cmd_akd_probe(const struct shell* sh, size_t argc, char** argv) {
     if (kws_app_is_running()) {
         kws_app_stop();
     }
+    AkdWakeScope akd_wake;
     if (akd_spi_set_clock(hz) != 0) {
         shell_error(sh, "freq %u rejected", hz);
         return -EINVAL;
@@ -766,6 +772,7 @@ static int cmd_spi_freq(const struct shell* shell, size_t argc, char** argv) {
         kws_app_stop();
     }
 
+    AkdWakeScope akd_wake;
     int rc = akd_spi_set_clock(hz);
     if (rc == 0) {
         /* Pure register read at the new clock; garbage/timeout here means the rate
