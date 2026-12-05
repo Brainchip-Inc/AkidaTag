@@ -59,6 +59,10 @@ static bool notifications_enabled = false;
  * controller. */
 static atomic_t nus_queued;
 
+/* Longest send_frame() waits for a free notification buffer. Buffers free up
+ * within a connection event or two, so only a stalled link reaches it. */
+#define NUS_BUFFER_WAIT_MS 500
+
 /* ==================== WAVEFORM STREAM STATE ====================
  * Tracks link quality for the binary PCM-envelope stream. If the peer
  * negotiates a small MTU or frames start being skipped, the firmware
@@ -223,40 +227,55 @@ void ble_link_release_fast(enum ble_link_user user) {
 }
 
 /**
- * @brief Send a raw byte buffer as one NUS notification.
- *
- * Shared by the ASCII send_frame() path and the binary send_pcm_wave() path.
- * Waits only while every ATT buffer is in use, which is the stack's own flow
- * control.
+ * @brief Hand one NUS notification to the stack if it has a buffer free for it.
  *
  * @param buf Pointer to bytes to send
  * @param len Number of bytes
- * @return int 0 on success, negative error code on failure
+ * @return int 0 on success, -ENOMEM while every notification buffer is in use,
+ *         -ENOTCONN when no phone is subscribed, else the stack's error
  */
-static int nus_send_raw(const uint8_t* buf, size_t len) {
+static int nus_try_send(const uint8_t* buf, size_t len) {
     if (!current_conn || !notifications_enabled) {
         return -ENOTCONN;
+    }
+    if (atomic_get(&nus_queued) >= CONFIG_BT_ATT_TX_COUNT) {
+        return -ENOMEM;
     }
 
     atomic_inc(&nus_queued);
     int err = bt_nus_send(current_conn, buf, len);
     if (err) {
         atomic_dec(&nus_queued);
-        LOG_ERR("NUS send failed (err %d)", err);
     }
     return err;
 }
 
 /**
- * @brief Send an ASCII frame to the connected phone.
+ * @brief Send an ASCII frame to the connected phone, waiting for a free buffer.
  *
- * Thin wrapper around nus_send_raw() that computes strlen and casts.
+ * Command replies are sent from the Bluetooth receive thread, a cooperative
+ * thread in which the stack takes a notification buffer only if one is free.
+ * The system workqueue frees each buffer as it passes the notification to the
+ * controller, and runs only while this thread sleeps, so without the wait a
+ * reply longer than the buffer pool loses its last frames.
  *
  * @param frame Null-terminated string to send
- * @return int 0 on success, negative error code on failure
+ * @return int 0 on success, negative error code on failure, -ENOMEM if no
+ *         buffer was freed within NUS_BUFFER_WAIT_MS
  */
 int send_frame(const char* frame) {
-    return nus_send_raw((const uint8_t*)frame, strlen(frame));
+    size_t len = strlen(frame);
+    int err = nus_try_send((const uint8_t*)frame, len);
+    for (int waited_ms = 0; err == -ENOMEM && waited_ms < NUS_BUFFER_WAIT_MS; waited_ms++) {
+        k_sleep(K_MSEC(1));
+        err = nus_try_send((const uint8_t*)frame, len);
+    }
+    if (err == -ENOMEM) {
+        LOG_ERR("No notification buffer freed within %d ms", NUS_BUFFER_WAIT_MS);
+    } else if (err && err != -ENOTCONN) {
+        LOG_ERR("NUS send failed (err %d)", err);
+    }
+    return err;
 }
 
 /**
@@ -382,7 +401,7 @@ bool wave_fallback_active(void) {
  * @brief Send a binary PCM waveform frame over NUS.
  *
  * Builds the 6-byte header + int16 LE payload described in the header doc for
- * send_pcm_wave(), then hands it to nus_send_raw(), or skips it while the stack
+ * send_pcm_wave(), then hands it to nus_try_send(), or skips it while the stack
  * still holds WAVE_MAX_QUEUED earlier notifications: the audio thread calls this
  * and must keep pace with the microphone rather than wait for the link. Tracks
  * skips and MTU across calls to flip wave_fallback between envelope and
@@ -419,7 +438,7 @@ void send_pcm_wave(const int16_t* samples, uint16_t n_samples) {
 
     memcpy(&buf[WAVE_HEADER_LEN], samples, (size_t)n_samples * sizeof(int16_t));
 
-    bool sent = atomic_get(&nus_queued) < WAVE_MAX_QUEUED && nus_send_raw(buf, frame_len) == 0;
+    bool sent = atomic_get(&nus_queued) < WAVE_MAX_QUEUED && nus_try_send(buf, frame_len) == 0;
 
     frames_in_window++;
     if (sent) {
