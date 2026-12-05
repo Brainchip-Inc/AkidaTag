@@ -80,6 +80,21 @@ static atomic_t nus_queued;
 static bool wave_fallback = false;
 static uint16_t wave_negotiated_mtu = 23; /* default ATT MTU until exchange */
 
+/* ==================== LINK SPEED ====================
+ * The fast link attends every connection event at 15 ms. The relaxed link,
+ * CONFIG_BT_PERIPHERAL_PREF_*, may skip idle events: the controller still wakes
+ * at the next event whenever it has data to send, so replies and keyword
+ * results go out promptly in either mode. */
+#define LINK_RELAX_DELAY_S 5
+
+static const struct bt_le_conn_param link_fast_param = BT_LE_CONN_PARAM_INIT(12, 12, 0, 400);
+static const struct bt_le_conn_param link_relaxed_param =
+    BT_LE_CONN_PARAM_INIT(CONFIG_BT_PERIPHERAL_PREF_MIN_INT, CONFIG_BT_PERIPHERAL_PREF_MAX_INT,
+                          CONFIG_BT_PERIPHERAL_PREF_LATENCY, CONFIG_BT_PERIPHERAL_PREF_TIMEOUT);
+
+/* enum ble_link_user bits of everything that currently needs the fast link. */
+static atomic_t fast_link_users;
+
 /* ==================== DEVICE INFORMATION ====================
  * FOR TESTING PURPOSES ONLY - Static data for initial development
  *
@@ -167,6 +182,45 @@ static const struct bt_data ad[] = {
     BT_DATA(BT_DATA_NAME_COMPLETE, DEVICE_NAME, DEVICE_NAME_LEN),
     BT_DATA(BT_DATA_MANUFACTURER_DATA, adv_manufacturer_data, sizeof(adv_manufacturer_data)),
 };
+
+/**
+ * @brief Ask the phone for the fast link while anything needs it, else the relaxed one.
+ *
+ * Runs on the system workqueue, so requests never race each other, and asks only
+ * when the link is not already in the wanted mode.
+ */
+static void apply_link_speed(struct k_work* work) {
+    ARG_UNUSED(work);
+    bool fast = atomic_get(&fast_link_users) != 0;
+    const struct bt_le_conn_param* param = fast ? &link_fast_param : &link_relaxed_param;
+    struct bt_conn_info info;
+
+    if (!current_conn || bt_conn_get_info(current_conn, &info) != 0) {
+        return;
+    }
+    if (info.le.interval >= param->interval_min && info.le.interval <= param->interval_max &&
+        info.le.latency == param->latency) {
+        return;
+    }
+    int err = bt_conn_le_param_update(current_conn, param);
+    if (err) {
+        LOG_WRN("Could not request the %s link (err %d)", fast ? "fast" : "relaxed", err);
+        return;
+    }
+    LOG_INF("Requested the %s link", fast ? "fast" : "relaxed");
+}
+
+static K_WORK_DELAYABLE_DEFINE(link_speed_work, apply_link_speed);
+
+void ble_link_hold_fast(enum ble_link_user user) {
+    atomic_or(&fast_link_users, user);
+    k_work_reschedule(&link_speed_work, K_NO_WAIT);
+}
+
+void ble_link_release_fast(enum ble_link_user user) {
+    atomic_and(&fast_link_users, ~user);
+    k_work_schedule(&link_speed_work, K_SECONDS(LINK_RELAX_DELAY_S));
+}
 
 /**
  * @brief Send a raw byte buffer as one NUS notification.
@@ -871,6 +925,7 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
             LOG_INF("STREAM START command received\n");
             current_stream_flag = FLAG_DISABLE;
             pdm_stream_flag = FLAG_ENABLE;
+            ble_link_hold_fast(BLE_LINK_STREAM);
             break;
         case CMD_DEPLOY_STOP:
             LOG_INF("DEPLOY STOP command received\n");
@@ -881,11 +936,13 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
         case CMD_STREAM_STOP:
             LOG_INF("STREAM STOP command received\n");
             pdm_stream_flag = FLAG_DISABLE;
+            ble_link_release_fast(BLE_LINK_STREAM);
             send_ack(ACK_DONE, CMD_STREAM_STOP);
             break;
         case CMD_CURRENT_START:
             LOG_INF("STREAM CURRENT START command received\n");
             pdm_stream_flag = FLAG_DISABLE;
+            ble_link_release_fast(BLE_LINK_STREAM);
             /* Sampler runs continuously; this only enables BLE streaming of it. */
             current_stream_flag = FLAG_ENABLE;
             break;
@@ -1047,6 +1104,7 @@ static void disconnected_ble(struct bt_conn* conn, uint8_t reason) {
     ble_connection_callback(BLE_NOT_CONNECTED);
     app_start_flag = FLAG_DISABLE;
     pdm_stream_flag = FLAG_DISABLE;
+    atomic_clear(&fast_link_users);
     event_flag = FLAG_DISABLE;
 #ifdef CONFIG_AKIDATAG_BOARD
     battery_service_on_disconnect();

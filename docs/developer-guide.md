@@ -460,6 +460,17 @@ command is ignored with a log line when the loaded model cannot learn.
 **Firmware update** uses the standard MCUmgr SMP service with the image, OS and statistics
 groups, so `smpmgr`, nRF Connect for Mobile and BrainChip Connect all work.
 
+**Link speed.** The board asks for the 2M PHY and 251-byte packets on every connection. Its
+connection parameters follow the work at hand. While the waveform streams or a model transfers,
+it asks the phone for a 15 ms interval with every connection event attended. Five seconds into a
+connection, and a few seconds after streaming and transfers have stopped, it asks for the relaxed
+link in `src/prj.conf`: 30-50 ms, with up to four idle connection events skipped. Replies and
+detections still leave at the next connection event, because the controller wakes whenever it
+has data to send. Commands from the phone can wait up to about 250 ms. A firmware update speeds
+the link up through MCUmgr's own connection parameter control. The console logs `Requested the
+fast link`, `Requested the relaxed link` and `Conn params updated: interval=...` as the link
+changes.
+
 **Security.** `src/prj.conf` enables bonding, Secure Connections only, MITM protection, a
 16-byte encryption key, privacy with a 900-second address timeout, and storage for three bonds.
 Enforcement is a separate switch: `CONFIG_BT_LBS_SECURITY_ENABLED` makes the writable

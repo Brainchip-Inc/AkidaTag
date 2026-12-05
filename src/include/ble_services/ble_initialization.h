@@ -115,6 +115,27 @@ int ble_init(void);
  */
 void send_pcm_wave(const int16_t* samples, uint16_t n_samples);
 
+/* Users of the fast link: a 15 ms connection interval with every connection
+ * event attended. Without any, the board asks for the relaxed link in
+ * CONFIG_BT_PERIPHERAL_PREF_*. */
+enum ble_link_user {
+    BLE_LINK_STREAM = 1,   /* waveform streaming */
+    BLE_LINK_TRANSFER = 2, /* model transfer */
+};
+
+/**
+ * @brief Ask the phone for the fast link on behalf of @p user.
+ */
+void ble_link_hold_fast(enum ble_link_user user);
+
+/**
+ * @brief Drop @p user's claim on the fast link.
+ *
+ * The board asks for the relaxed link a few seconds after the last claim ends,
+ * so back-to-back transfers keep the fast link.
+ */
+void ble_link_release_fast(enum ble_link_user user);
+
 /*
  * Returns true when the BLE link cannot sustain the full envelope payload
  * (small MTU or frames being skipped) and the firmware should emit the smaller

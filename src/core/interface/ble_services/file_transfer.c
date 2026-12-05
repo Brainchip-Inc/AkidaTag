@@ -1,5 +1,6 @@
 #include "ble_services/file_transfer.h"
 #include "akd_spi_flash_handler.h"
+#include "ble_services/ble_initialization.h"
 
 #include "led_init.h"
 
@@ -405,6 +406,7 @@ static void send_status(uint8_t result) {
  */
 static void reset_transfer(void) {
     memset(&transfer, 0, sizeof(transfer));
+    ble_link_release_fast(BLE_LINK_TRANSFER);
 }
 
 /**
@@ -650,6 +652,7 @@ static uint8_t start_transfer(uint8_t type, uint32_t total_length) {
 
     transfer.active = true;
     transfer.file_crc_state = 0xFFFFFFFF;
+    ble_link_hold_fast(BLE_LINK_TRANSFER);
     led_set_state(LED_STATE_MODEL_RECEIVING);
     LOG_INF("Transfer start: type=0x%02X length=%u\n", type, total_length);
     return STATUS_OK;
@@ -958,6 +961,7 @@ static ssize_t data_write(struct bt_conn* conn, const struct bt_gatt_attr* attr,
     /* The file is stored and verified. Say so before installing it, which takes
      * seconds: the host shows honest progress and learns the outcome separately. */
     transfer.active = false;
+    ble_link_release_fast(BLE_LINK_TRANSFER);
     send_status(STATUS_DONE);
     if (transfer.type == TRANSFER_TYPE_DATA) {
         install_transferred_model();
