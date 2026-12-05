@@ -27,6 +27,7 @@ extern "C" {
 #include "error.h"
 #include "kws_app.h"
 #include "kws_config.h"
+#include "kws_edge_labels.h"
 /* gpio.h guards its own AkidaTag-only contents and provides no-op inlines for the
  * rest (akd_wake_get / akd_wake_put / akd_wake_count), so it is included for
  * both boards. infer() takes wake references unguarded. */
@@ -90,9 +91,6 @@ static void reset_kws_spectrogram(void);
 #define STATE_LEARNING (2)
 /** No operation mode */
 #define STATE_STOPPED (3)
-
-/** Most edge learning classes a model may have: one bit each in label_learnt_val */
-#define KWS_EDGE_MAX_CLASSES 32
 
 /** long button pressed event */
 #define LONG_PRESS_EVENT 0
@@ -1011,7 +1009,11 @@ static void update_weights_to_mesh() {
     }
 }
 
-static void read_learn_weights_from_flash(void) {
+/* Load the learned weights stored in flash and apply them. Returns true when
+ * stored weights for this model were loaded, false when there are none or they
+ * do not fit it. */
+static bool read_learn_weights_from_flash(void) {
+    bool loaded = false;
     struct fs_file_t file;
     fs_file_t_init(&file);
 
@@ -1045,6 +1047,7 @@ static void read_learn_weights_from_flash(void) {
                 if (saved_learn_weights_ptr->learn_weights_data.label_learnt_val) {
                     update_weights_to_mesh();
                 }
+                loaded = true;
             }
         } else {
             LOG_WRN("incorrect number of bytes read from flash, user need to re-learn ");
@@ -1053,12 +1056,13 @@ static void read_learn_weights_from_flash(void) {
     } else {
         LOG_ERR("read_learn_weights_from_flash: saved learn weights file open failed ");
     }
+    return loaded;
 }
 
 /* Take the edge learning classes from the model just programmed, size the
- * learned weights buffers for it and apply the weights learned earlier, if
- * flash holds any. Returns SUCCESS, or -EFAILURE when the model's class count
- * is unusable or the buffers cannot be allocated. */
+ * learned weights buffers for it and apply the weights and labels stored
+ * earlier, if flash holds any. Returns SUCCESS, or -EFAILURE when the model's
+ * class count is unusable or the buffers cannot be allocated. */
 static int setup_edge_learning(void) {
     if (g_num_edge_learn_classes == 0 || g_num_edge_learn_classes > KWS_EDGE_MAX_CLASSES ||
         g_num_edge_learn_classes > g_num_classes) {
@@ -1100,7 +1104,8 @@ static int setup_edge_learning(void) {
     // initialize the learn_weights_mem structure
     reset_saved_weights();
 
-    read_learn_weights_from_flash();
+    kws_edge_labels_init(edge_first_class, g_num_edge_learn_classes,
+                         read_learn_weights_from_flash());
     return SUCCESS;
 }
 
@@ -1508,6 +1513,17 @@ static void reset_kws_spectrogram(void) {
     reset_spectrogram_index();
 }
 
+/* Name of a detected class: an edge learning class's label, else its keyword
+ * from the tag list, or "?" past the end of the list. The result may point to
+ * label, which receives the edge learning label. */
+static const char* class_name(int class_id, char label[KWS_EDGE_LABEL_SIZE]) {
+    if (is_el_model && class_id >= (int)edge_first_class) {
+        kws_edge_label_get(class_id - edge_first_class, label);
+        return label;
+    }
+    return (class_id >= 0 && class_id < kws_new_tags_count) ? kws_new_tags[class_id] : "?";
+}
+
 static void kws_post_processing(uint32_t dma_time, uint32_t inf_time) {
     // Step 1: Per-class max pooling from dequantized output
     int num_cls_capped = (int)g_num_classes;
@@ -1566,16 +1582,16 @@ static void kws_post_processing(uint32_t dma_time, uint32_t inf_time) {
 
     // Step 5: Trigger if chiming threshold reached
     if (triggered_class >= 0) {
+        char label[KWS_EDGE_LABEL_SIZE];
+        const char* name = class_name(triggered_class, label);
         if (verbose_on) {
-            LOG_INF("trigger: keyword=%s chiming=%d/%d",
-                    (triggered_class < kws_new_tags_count) ? kws_new_tags[triggered_class] : "?",
-                    chiming_counters[triggered_class], chiming_threshold);
+            LOG_INF("trigger: keyword=%s chiming=%d/%d", name, chiming_counters[triggered_class],
+                    chiming_threshold);
         }
         current_class = triggered_class;
         float confidence = smoothed_scores[triggered_class];
 
-        LOG_INF("Keyword Detected: %s",
-                (triggered_class < kws_new_tags_count) ? kws_new_tags[triggered_class] : "?");
+        LOG_INF("Keyword Detected: %s", name);
         if (metrics_on) {
             LOG_INF(
                 "  confidence=%.1f%% smoothed=%.1f%% chiming=%d cpu=%ums "
@@ -1592,7 +1608,7 @@ static void kws_post_processing(uint32_t dma_time, uint32_t inf_time) {
         /* KWS data is sent only when BLE is connected and the KWS application
          * is deployed */
         if (is_ble_connected() && event_flag) {
-            send_event(CMD_DEPLOY_START, kws_new_tags[triggered_class], confidence * 100.0f);
+            send_event(CMD_DEPLOY_START, name, confidence * 100.0f);
         }
         last_trigger_time_ms = time_ms();
 #ifdef CONFIG_AKIDATAG_BOARD
@@ -1745,6 +1761,7 @@ static void reset_learned_weights(uint8_t* lbl_wts) {
     }
     /* reset weights in model also */
     update_weights_to_mesh();
+    kws_edge_labels_reset();
     LOG_INF("learn weights content in Flash have been reset");
 }
 

@@ -7,6 +7,10 @@
 extern "C" {
 #endif
 
+/* Most edge learning classes a model may have: one bit each in the learned
+ * class mask. */
+#define KWS_EDGE_MAX_CLASSES 32
+
 /* Program the model stored in LittleFS onto the AKD1500 and start the KWS
  * pipeline. Called once at boot, after storage, settings and BLE are up.
  *

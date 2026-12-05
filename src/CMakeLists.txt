@@ -69,6 +69,7 @@ target_sources(app PRIVATE
 	core/littlefs_storage.c
 	core/common/kws_config.c
 	core/common/kws_app.cpp
+	core/common/kws_edge_labels.c
 )
 if(CONFIG_CAMERA_ENABLE_THREAD)
     target_sources(app PRIVATE
