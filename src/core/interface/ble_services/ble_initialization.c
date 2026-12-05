@@ -936,7 +936,7 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
             break;
         case CMD_DEPLOY_START:
             LOG_INF("DEPLOY START command received\n");
-            kws_app_start();
+            kws_app_set_inference(true);
             event_flag = FLAG_ENABLE;
             send_ack(ACK_DONE, CMD_DEPLOY_START);
             break;
@@ -949,7 +949,7 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
         case CMD_DEPLOY_STOP:
             LOG_INF("DEPLOY STOP command received\n");
             event_flag = FLAG_DISABLE;
-            kws_app_stop();
+            kws_app_set_inference(false);
             send_ack(ACK_DONE, CMD_DEPLOY_STOP);
             break;
         case CMD_STREAM_STOP:

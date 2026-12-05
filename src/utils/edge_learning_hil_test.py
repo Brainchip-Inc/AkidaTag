@@ -4,7 +4,7 @@ Guards two defects on the path from the phone's edge-learning toggle to the
 AKD1500, each of which reset the board:
 
   - a toggle that arrived while the application was stopped jumped through the
-    empty STATE_STOPPED entry of the state table;
+    empty STATE_STOPPED entry of the state table (it now starts edge learning);
   - a toggle that arrived while inference was running put the AKD1500 into
     learn mode from the BT RX thread with no wake reference, so the GATT write
     never returned and the watchdog fired 8 s later.
@@ -231,7 +231,7 @@ async def command_and_stay_alive(link, value, label):
 
 
 async def check_toggle_while_stopped(link):
-    """Stop the application and toggle: the STATE_STOPPED entry must be refused."""
+    """Stop the application and toggle: edge learning starts from the stopped state."""
     await link.send_nus_command(CMD_DEPLOY_STOP)
     if not await link.expect_command_ack(CMD_DEPLOY_STOP):
         print("FAIL: CMD_DEPLOY_STOP was not acknowledged")
@@ -240,7 +240,10 @@ async def check_toggle_while_stopped(link):
 
 
 async def check_toggle_cycles(link, cycles):
-    """Start the application and toggle learn select on and off `cycles` times."""
+    """Start the application and toggle learn select on and off `cycles` times.
+
+    Starting the application ends the edge learning the previous phase began.
+    """
     await link.send_nus_command(CMD_DEPLOY_START)
     if not await link.expect_command_ack(CMD_DEPLOY_START):
         print("FAIL: CMD_DEPLOY_START was not acknowledged")

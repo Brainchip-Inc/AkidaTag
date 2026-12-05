@@ -132,6 +132,8 @@ static uint32_t cur_kws_edge_state = STATE_STOPPED;
 static uint32_t edge_first_class = 0;
 /** Edge learning class selected for learning, counted from edge_first_class */
 static uint32_t edge_selected_class = 0;
+/** Whether inference resumes when edge learning ends: it was running as edge learning began */
+static bool resume_inference_after_learning = false;
 
 static bool is_kws_inference_started = false;
 
@@ -603,7 +605,7 @@ static kws_edge_state_processor kws_edge_state[STATE_COUNT] = {
     [STATE_INFERENCE] = {inference_on_mfcc_output, inference_on_user_input},
     [STATE_LEARN_SELECT] = {NULL, learn_select_on_user_input},
     [STATE_LEARNING] = {NULL, learning_on_user_input},
-    [STATE_STOPPED] = {NULL, NULL},
+    [STATE_STOPPED] = {NULL, inference_on_user_input},
 };
 
 static const uint32_t dims[] = {SPECTROGRAM_COUNT, SPECTROGRAM_RES, 1};
@@ -764,22 +766,28 @@ static int start_dmic_audio_proc(void) {
 extern "C" void reset_stale_inference_data(void);
 static bool kws_app_running = false;
 
-extern "C" int kws_app_start(void) {
+/* Start the pipeline in the given state. No-op if it already runs. Returns 0,
+ * or the error from starting the DMIC. */
+static int start_pipeline(uint32_t state) {
     if (kws_app_running) {
         return 0;
     }
     int rc = dmic_start();
     if (rc < 0) {
-        LOG_ERR("kws_app_start: dmic_start failed %d", rc);
+        LOG_ERR("kws_app: dmic_start failed %d", rc);
         return rc;
     }
     reset_stale_inference_data();
     dmic_reset_dc_state();
-    kws_set_edge_state(STATE_INFERENCE);
+    kws_set_edge_state(state);
     kws_app_running = true;
     kws_config_notify_dmic_started();
     LOG_INF("kws_app: started");
     return 0;
+}
+
+extern "C" int kws_app_start(void) {
+    return start_pipeline(STATE_INFERENCE);
 }
 
 extern "C" int kws_app_stop(void) {
@@ -839,9 +847,7 @@ static void switch_learning_delayed(struct k_work* work) {
 
     if (cur_kws_edge_state == STATE_LEARN_SELECT) {
         kws_set_edge_state(STATE_LEARNING);
-        /* Started ACK is sent only when BLE is connected and the KWS application is
-         * deployed */
-        if (is_ble_connected() && event_flag) {
+        if (is_ble_connected()) {
             learning_started();
         }
         LOG_INF("learn_select -> learning");
@@ -876,12 +882,13 @@ static void switch_learning_delayed(struct k_work* work) {
      * learn_speech_end_work. */
 }
 
-/* The inference -> learn_select transition, on the system workqueue.
+/* The transition into learn_select, from inference or from a stopped
+ * pipeline, on the system workqueue. From a stopped pipeline it starts the
+ * pipeline too, and inference stays off when edge learning ends.
  *
- * This is the one transition requested while the inference pipeline is live,
- * and it is requested from the BT RX thread. Putting the AKD1500 into learn
- * mode there blocked the GATT write until the chip answered, so it runs here,
- * next to the learning handlers that already drive the chip from this queue.
+ * It is requested from the BT RX thread. Putting the AKD1500 into learn mode
+ * there blocked the GATT write until the chip answered, so it runs here, next
+ * to the learning handlers that already drive the chip from this queue.
  *
  * The inference path holds the chip awake only while an utterance is in
  * flight, so between utterances nothing does: without a reference of its own
@@ -889,13 +896,20 @@ static void switch_learning_delayed(struct k_work* work) {
 static void enter_learn_select_handler(struct k_work* work) {
     ARG_UNUSED(work);
 
-    if (cur_kws_edge_state != STATE_INFERENCE) {
+    const uint32_t from = cur_kws_edge_state;
+    if (from != STATE_INFERENCE && from != STATE_STOPPED) {
         return;
     }
     AkdWakeScope akd_wake;
     akida_learn_mode(true);
-    kws_set_edge_state(STATE_LEARN_SELECT);
-    LOG_INF("inference -> learn_select");
+    resume_inference_after_learning = (from == STATE_INFERENCE);
+    if (from == STATE_INFERENCE) {
+        kws_set_edge_state(STATE_LEARN_SELECT);
+    } else if (start_pipeline(STATE_LEARN_SELECT) != 0) {
+        akida_learn_mode(false);
+        return;
+    }
+    LOG_INF("%s -> learn_select", from == STATE_INFERENCE ? "inference" : "stopped");
 }
 
 static K_WORK_DEFINE(enter_learn_select_work, enter_learn_select_handler);
@@ -903,12 +917,13 @@ static K_WORK_DEFINE(enter_learn_select_work, enter_learn_select_handler);
 static void switch_mode(int mode) {
     switch (cur_kws_edge_state) {
         case STATE_INFERENCE:
+        case STATE_STOPPED:
             if (STATE_LEARN_SELECT == mode) {
                 k_work_submit(&enter_learn_select_work);
             }
             break;
         case STATE_LEARN_SELECT:
-            if (STATE_INFERENCE == mode) {
+            if (STATE_INFERENCE == mode || STATE_STOPPED == mode) {
                 k_work_cancel_delayable(&switch_delayed_work);
                 akida_learn_mode(false);
 
@@ -932,7 +947,7 @@ static void switch_mode(int mode) {
              * setter rather than here. */
             if (STATE_LEARN_SELECT == mode) {
                 kws_set_edge_state(mode);
-            } else if (STATE_INFERENCE == mode) {
+            } else if (STATE_INFERENCE == mode || STATE_STOPPED == mode) {
                 akida_learn_mode(false);
                 kws_set_edge_state(mode);
             }
@@ -940,6 +955,31 @@ static void switch_mode(int mode) {
         default:
             break;
     }
+}
+
+/* Leave edge learning: back to inference if it was running as edge learning
+ * began, or else stop the pipeline. */
+static void leave_edge_learning(void) {
+    if (resume_inference_after_learning) {
+        switch_mode(STATE_INFERENCE);
+    } else {
+        switch_mode(STATE_STOPPED);
+        kws_app_stop();
+    }
+    LOG_INF("edge learning off, inference %s",
+            resume_inference_after_learning ? "resumed" : "stopped");
+}
+
+extern "C" int kws_app_set_inference(bool run) {
+    const uint32_t state = cur_kws_edge_state;
+    if (state != STATE_LEARN_SELECT && state != STATE_LEARNING) {
+        return run ? kws_app_start() : kws_app_stop();
+    }
+    resume_inference_after_learning = run;
+    if (run) {
+        edge_learning_cmd_process(USER_INPUT_LP(0));
+    }
+    return 0;
 }
 
 static void reset_saved_weights() {
@@ -1717,11 +1757,9 @@ static void learn_select_on_user_input(int input_type) {
     AkdWakeScope akd_wake;
     switch (input_type) {
         case USER_INPUT_LP(0):
-            /*  change the state to inference */
-            switch_mode(STATE_INFERENCE);
-            LOG_INF("learn_select -> inference");
-            /* save the weights to flash only when labels are learnt and state chages to
-             * STATE_INFERENCE */
+            leave_edge_learning();
+            /* save the weights to flash only when labels are learnt and edge learning
+             * ends */
             if (saved_learn_weights_ptr->learn_weights_data.label_learnt_val) {
                 LOG_INF("Weights saved from MEM->FLASH");
                 save_weights_to_flash();
@@ -2249,12 +2287,11 @@ static void learning_on_user_input(int input_type) {
     AkdWakeScope akd_wake;
     switch (input_type) {
         case USER_INPUT_LP(0):
-            switch_mode(STATE_INFERENCE);
-            LOG_INF("learning->inference");
+            leave_edge_learning();
             akida_learn_mode(true);
 
-            /* save the weights to flash only when labels are learnt and state changes
-             * to STATE_INFERENCE */
+            /* save the weights to flash only when labels are learnt and edge learning
+             * ends */
             if (SUCCESS == save_weights_from_mesh(
                                learn_weights_buff_ptr,
                                saved_learn_weights_ptr->learn_weights_data.learn_weights_size)) {
@@ -2652,11 +2689,7 @@ void edge_learning_cmd_process(uint8_t value) {
         LOG_ERR(" illegal request, this is not an edge learning model");
         return;
     }
-    if (kws_edge_state[cur_kws_edge_state].on_user_input) {
-        kws_edge_state[cur_kws_edge_state].on_user_input(value);
-    } else {
-        LOG_INF(" cur_kws_edge_state is STATE_STOPPED user input not possible");
-    }
+    kws_edge_state[cur_kws_edge_state].on_user_input(value);
 }
 
 /**

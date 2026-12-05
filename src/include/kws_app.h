@@ -35,6 +35,12 @@ int kws_app_stop(void);
 /* True when the pipeline is currently running. */
 bool kws_app_is_running(void);
 
+/* Start or stop keyword inference for the phone's deploy commands. While edge
+ * learning is on, starting ends edge learning and resumes inference, and
+ * stopping keeps edge learning on and leaves inference off when it ends.
+ * Returns 0, or the error from starting the DMIC. */
+int kws_app_set_inference(bool run);
+
 /* True when the model programmed on the AKD1500 supports edge learning, which
  * is when edge learning commands are accepted. False when no model is
  * programmed. */
