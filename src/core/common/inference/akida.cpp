@@ -10,7 +10,6 @@
 LOG_MODULE_REGISTER(akida, LOG_LEVEL_DBG);
 
 uint8_t* current_program;
-static bool current_learn_en = false;
 static akida::ProgramInfo program_info = akida::ProgramInfo();
 #define FLASH_BASE_ADDRESS 0x80000000
 
@@ -38,10 +37,9 @@ int akida_program(uint8_t* buffer, int size, bool learn_en) {
     current_program = buffer;
     program_info = akd_device.program(buffer, size);
     if (program_info.is_valid()) {
-        if (current_learn_en != learn_en) {
+        if (akd_device.learn_enabled() != learn_en) {
             /** Set learn mode */
             akd_device.toggle_learn(learn_en);
-            current_learn_en = learn_en;
         }
         return SUCCESS;
     }
@@ -82,10 +80,11 @@ int akida_batch_size(int size, bool allocate_inputs) {
 }
 
 int akida_learn_mode(bool enable) {
-    if (current_learn_en != enable) {
+    /* Ask the engine rather than keep a copy: programming a model turns
+     * learning off inside it. */
+    if (akd_device.learn_enabled() != enable) {
         akd_device.toggle_learn(enable);
-        current_learn_en = enable;
-        if (current_learn_en != akd_device.learn_enabled())
+        if (akd_device.learn_enabled() != enable)
             return -EFAILURE;
     }
     return SUCCESS;
