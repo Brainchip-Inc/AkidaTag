@@ -57,6 +57,7 @@ target_sources(app PRIVATE
 	core/interface/ble_services/ble_initialization.c
     core/interface/ble_services/battery_service.c
     core/interface/ble_services/edge_learning.c
+    core/interface/ble_services/kws_state_service.c
 	core/interface/audio/pdm_mic.c
     core/interface/led/led_init.c
 	core/common/audio/mfcc.c
@@ -68,6 +69,8 @@ target_sources(app PRIVATE
 	core/boot_manager.c
 	core/littlefs_storage.c
 	core/common/kws_config.c
+	core/common/kws_app.cpp
+	core/common/kws_edge_labels.c
 )
 if(CONFIG_CAMERA_ENABLE_THREAD)
     target_sources(app PRIVATE
