@@ -3,6 +3,7 @@
 
 #include "led_init.h"
 
+#include <errno.h>
 #include <stddef.h>
 
 #include <string.h>
@@ -996,6 +997,21 @@ int file_transfer_init(void) {
     return 0;
 }
 
+/**
+ * @brief Report whether a LittleFS file is missing.
+ *
+ * Checked before fs_open(), which logs an error for every failure, including a
+ * file that was never written.
+ *
+ * @param path  Path of the file to check.
+ * @return true only when the file does not exist; false when it exists or the
+ *         check itself fails, so the open that follows reports a real fault.
+ */
+static bool file_is_missing(const char* path) {
+    struct fs_dirent entry;
+    return fs_stat(path, &entry) == -ENOENT;
+}
+
 /* -------------------------------------------------------------------------
  * file_transfer_load_meta
  *
@@ -1024,12 +1040,17 @@ int file_transfer_load_meta(int app_idx, model_meta_t* meta_out) {
     ssize_t bytes;
 
     /* ---- Step 1: read model_meta_t header ---- */
+    if (file_is_missing(meta_hdr_paths[app_idx])) {
+        LOG_INF("No header file for app %d ('%s') using defaults\n", app_idx,
+                meta_hdr_paths[app_idx]);
+        return 1;
+    }
     fs_file_t_init(&file);
     int rc = fs_open(&file, meta_hdr_paths[app_idx], FS_O_READ);
     if (rc != 0) {
-        LOG_INF("No header file for app %d ('%s', err %d) using defaults\n", app_idx,
-                meta_hdr_paths[app_idx], rc);
-        return 1;
+        LOG_ERR("Header open error for app %d ('%s', err %d)\n", app_idx, meta_hdr_paths[app_idx],
+                rc);
+        return -1;
     }
 
     bytes = fs_read(&file, meta_out, sizeof(model_meta_t));
@@ -1112,20 +1133,25 @@ int file_transfer_read_meta_hdr_only(int app_idx, model_meta_t* meta_out) {
         return -1;
     }
 
+    if (file_is_missing(meta_hdr_paths[app_idx])) {
+        LOG_INF("No header file for app %d ('%s')\n", app_idx, meta_hdr_paths[app_idx]);
+        return 1;
+    }
+
     struct fs_file_t file;
     fs_file_t_init(&file);
     int rc = fs_open(&file, meta_hdr_paths[app_idx], FS_O_READ);
     if (rc != 0) {
-        LOG_INF("E: No header file for app %d ('%s', err %d)\n", app_idx, meta_hdr_paths[app_idx],
+        LOG_ERR("Header open error for app %d ('%s', err %d)\n", app_idx, meta_hdr_paths[app_idx],
                 rc);
-        return 1;
+        return -1;
     }
 
     ssize_t bytes = fs_read(&file, meta_out, sizeof(model_meta_t));
     fs_close(&file);
 
     if (bytes != (ssize_t)sizeof(model_meta_t)) {
-        LOG_ERR("E: Header read error: got %d, expected %u\n", (int)bytes,
+        LOG_ERR("Header read error: got %d, expected %u\n", (int)bytes,
                 (unsigned)sizeof(model_meta_t));
         return -1;
     }
@@ -1142,13 +1168,18 @@ int file_transfer_load_data_meta(int app_idx, model_data_meta_t* dm_out) {
         return -1;
     }
 
+    if (file_is_missing(model_data_meta_paths[app_idx])) {
+        LOG_INF("No data meta file for app %d ('%s')\n", app_idx, model_data_meta_paths[app_idx]);
+        return 1;
+    }
+
     struct fs_file_t file;
     fs_file_t_init(&file);
     int rc = fs_open(&file, model_data_meta_paths[app_idx], FS_O_READ);
     if (rc != 0) {
-        LOG_INF("No data meta file for app %d ('%s', err %d)\n", app_idx,
+        LOG_ERR("Data meta open error for app %d ('%s', err %d)\n", app_idx,
                 model_data_meta_paths[app_idx], rc);
-        return 1;
+        return -1;
     }
 
     ssize_t bytes = fs_read(&file, dm_out, sizeof(model_data_meta_t));
