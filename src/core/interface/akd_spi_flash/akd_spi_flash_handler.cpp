@@ -616,9 +616,9 @@ extern "C" void spi_flash_write_helper_func(const uint8_t* data, size_t offset, 
 /**
  * @brief CLI command to read the AKIDA device ID.
  *
- * This command enables the SPI interface, reads the device ID from the
- * AKD1500 (AKIDA) chip using get_akida_device_id(), and then disables
- * the SPI interface.
+ * This command reads the device ID from the AKD1500 (AKIDA) chip over its
+ * SPI slave interface using get_akida_device_id(), holding a wake reference
+ * so a chip asleep between inferences does not read back as zero.
  *
  * @param shell Pointer to the shell instance.
  * @param argc  Number of command arguments.
@@ -627,18 +627,18 @@ extern "C" void spi_flash_write_helper_func(const uint8_t* data, size_t offset, 
  * @return 0 on success.
  */
 static int cmd_akida_device_id(const struct shell* shell, size_t argc, char** argv) {
-    akida_config_spi(1);
+    akd_wake_get();
     get_akida_device_id(shell);
-    akida_config_spi(0);
+    akd_wake_put();
     return 0;
 }
 
 /**
  * @brief CLI command to perform AKIDA SRAM sanity test.
  *
- * This command enables the SPI interface, runs a SRAM read/write
- * verification test on the AKD1500 using akida_sram_test(), and
- * then disables the SPI interface.
+ * This command runs a SRAM read/write verification test on the AKD1500
+ * over its SPI slave interface using akida_sram_test(), holding a wake
+ * reference so a chip asleep between inferences does not drop the writes.
  *
  * @param shell Pointer to the shell instance.
  * @param argc  Number of command arguments.
@@ -647,9 +647,9 @@ static int cmd_akida_device_id(const struct shell* shell, size_t argc, char** ar
  * @return 0 on completion.
  */
 static int cmd_akida_sram_test(const struct shell* shell, size_t argc, char** argv) {
-    akida_config_spi(1);
+    akd_wake_get();
     akida_sram_test();
-    akida_config_spi(0);
+    akd_wake_put();
     return 0;
 }
 
