@@ -453,18 +453,19 @@ void init_akd_1500_spi_flash() {
  *    reference is part of preparing the bus, which is why it belongs here next
  *    to akida_config_spi(1) rather than at each call site: this covers the BLE
  *    model-update erase, the BLE chunk write, the readback validation and the
- *    `full_erase` shell command in one place. The reference is what keeps the
- *    KWS duty cycle from clock-gating the chip mid-erase: the inference that
- *    finishes while we hold the bus returns its own reference, sees ours still
- *    outstanding, and leaves SLEEP de-asserted.
+ *    `full_erase` and `akida flash_id` shell commands in one place. The
+ *    reference is what keeps the KWS duty cycle from clock-gating the chip
+ *    mid-erase: the inference that finishes while we hold the bus returns its
+ *    own reference, sees ours still outstanding, and leaves SLEEP de-asserted.
  *
  * 2. Access has to be SERIALISED. Three threads reach this code (the Bluetooth
- *    RX thread for a model update, the shell thread for `full_erase`, and the
- *    KWS inference path for boot validation and readback) and a flash operation
- *    holds the bus in MCU-master mode for hundreds of milliseconds. The mutex
- *    is about the bus alone - akida_config_spi(1) is global state, so two
- *    concurrent operations would interleave on one S2M feedthrough. It says
- *    nothing about the sleep state, which the wake count above owns.
+ *    RX thread for a model update, the shell thread for `full_erase`,
+ *    `akida flash_id` and `set`, and the KWS inference path for boot validation
+ *    and readback) and a flash operation holds the bus in MCU-master mode for
+ *    hundreds of milliseconds. The mutex is about the bus alone -
+ *    akida_config_spi(1) is global state, so two concurrent operations would
+ *    interleave on one S2M feedthrough. It says nothing about the sleep state,
+ *    which the wake count above owns.
  * ------------------------------------------------------------------------ */
 K_MUTEX_DEFINE(akd_flash_mutex);
 
@@ -610,9 +611,9 @@ extern "C" void spi_flash_write_helper_func(const uint8_t* data, size_t offset, 
 /**
  * @brief CLI command to read the AKIDA device ID.
  *
- * This command enables the SPI interface, reads the device ID from the
- * AKD1500 (AKIDA) chip using get_akida_device_id(), and then disables
- * the SPI interface.
+ * This command reads the device ID from the AKD1500 (AKIDA) chip over its
+ * SPI slave interface using get_akida_device_id(), holding a wake reference
+ * so a chip asleep between inferences does not read back as zero.
  *
  * @param shell Pointer to the shell instance.
  * @param argc  Number of command arguments.
@@ -621,38 +622,50 @@ extern "C" void spi_flash_write_helper_func(const uint8_t* data, size_t offset, 
  * @return 0 on success.
  */
 static int cmd_akida_device_id(const struct shell* shell, size_t argc, char** argv) {
-    akida_config_spi(1);
+    akd_wake_get();
     get_akida_device_id(shell);
-    akida_config_spi(0);
+    akd_wake_put();
     return 0;
 }
+
+/* Set by akida.cpp when model programming starts, and never cleared. */
+extern uint8_t* current_program;
 
 /**
  * @brief CLI command to perform AKIDA SRAM sanity test.
  *
- * This command enables the SPI interface, runs a SRAM read/write
- * verification test on the AKD1500 using akida_sram_test(), and
- * then disables the SPI interface.
+ * This command runs a SRAM read/write verification test on the AKD1500
+ * over its SPI slave interface using akida_sram_test(), holding a wake
+ * reference so a chip asleep between inferences does not drop the writes.
+ * It refuses once a model is loaded or being programmed: the block the test
+ * writes is the start of the Akida engine's scratch memory, where the model's
+ * DMA descriptors live, and nothing serialises the shell with the engine.
  *
  * @param shell Pointer to the shell instance.
  * @param argc  Number of command arguments.
  * @param argv  Command arguments.
  *
- * @return 0 on completion.
+ * @return 0 on completion, -EBUSY while a model is loaded.
  */
 static int cmd_akida_sram_test(const struct shell* shell, size_t argc, char** argv) {
-    akida_config_spi(1);
+    if (current_program) {
+        shell_error(shell,
+                    "akida sram_test refused: a model is loaded and this test would overwrite "
+                    "its DMA descriptors. The boot log reports the test from before programming.");
+        return -EBUSY;
+    }
+    akd_wake_get();
     akida_sram_test();
-    akida_config_spi(0);
+    akd_wake_put();
     return 0;
 }
 
 /**
  * @brief CLI command to read the SPI flash device ID.
  *
- * This command enables the SPI interface, reads the SPI flash ID
- * using spi_flash_read_id(), prints the result to the shell, and
- * then disables the SPI interface.
+ * This command claims the AKD1500 flash, reads the SPI flash ID using
+ * spi_flash_read_id(), releases the flash, and prints the result to the
+ * shell.
  *
  * @param shell Pointer to the shell instance.
  * @param argc  Number of command arguments.
@@ -661,9 +674,10 @@ static int cmd_akida_sram_test(const struct shell* shell, size_t argc, char** ar
  * @return 0 on success.
  */
 static int cmd_flash_id(const struct shell* shell, size_t argc, char** argv) {
-    akida_config_spi(1);
-    spi_flash_read_id(spi_driver);
-    akida_config_spi(0);
+    {
+        FlashClaim claim;
+        spi_flash_read_id(spi_driver);
+    }
     shell_print(shell, "SPI Flash ID read completed");
 
     return 0;

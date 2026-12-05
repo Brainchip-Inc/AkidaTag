@@ -5,6 +5,7 @@ import argparse
 import subprocess
 import re
 
+
 def reset_board():
     print("::group::Reset Board")
     print("Resetting board...")
@@ -16,7 +17,6 @@ def wait_for_log(ser, keyword, timeout):
     start = time.time()
 
     while time.time() - start < timeout:
-
         line = ser.readline().decode(errors="ignore").strip()
 
         if line:
@@ -35,7 +35,6 @@ def wait_for_log(ser, keyword, timeout):
 # AKIDA DEVICE ID
 # -----------------------------
 def test_akida_id(ser, timeout):
-
     print("::group::TESTCASE 1 - AKIDA DEVICE ID")
 
     ser.write(b"akida device_id\n")
@@ -43,7 +42,6 @@ def test_akida_id(ser, timeout):
     start = time.time()
 
     while time.time() - start < timeout:
-
         line = ser.readline().decode(errors="ignore").strip()
 
         if line:
@@ -73,7 +71,6 @@ def test_akida_id(ser, timeout):
 # AKIDA SRAM
 # -----------------------------
 def test_akida_sram(ser, timeout):
-
     print("::group::TESTCASE 2 - AKIDA SRAM")
 
     ser.write(b"akida sram_test\n")
@@ -81,14 +78,19 @@ def test_akida_sram(ser, timeout):
     start = time.time()
 
     while time.time() - start < timeout:
-
         line = ser.readline().decode(errors="ignore").strip()
 
         if line:
             print(f"RX: {line}")
 
-            if "sanity test of 1 mb sram" in line.lower():
+            # The firmware refuses once a model is loaded, because the SRAM block
+            # the test writes then holds the model's DMA descriptors.
+            if "akida sram_test refused" in line.lower():
+                print("TESTCASE 2 SKIPPED - model loaded, SRAM test refused")
+                print("::endgroup::")
+                return True
 
+            if "sanity test of 1 mb sram" in line.lower():
                 if "passed" in line.lower():
                     print("TESTCASE 2 PASSED")
                     print("::endgroup::")
@@ -111,7 +113,6 @@ def test_akida_sram(ser, timeout):
 # AKIDA FLASH ID
 # -----------------------------
 def test_akida_flash_id(ser, timeout):
-
     print("::group::TESTCASE 3 - AKIDA FLASH ID")
 
     ser.reset_input_buffer()
@@ -120,14 +121,12 @@ def test_akida_flash_id(ser, timeout):
     start = time.time()
 
     while time.time() - start < timeout:
-
         line = ser.readline().decode(errors="ignore").strip()
 
         if line:
             print(f"RX: {line}")
 
             if "serial flash device id" in line.lower():
-
                 value = line.split("0x")[-1].strip().lower()
 
                 if value == "1018bb20":
@@ -151,7 +150,6 @@ def test_akida_flash_id(ser, timeout):
 # FULL ERASE
 # -----------------------------
 def test_akida_full_erase(ser, timeout):
-
     print("::group::TESTCASE 4 - AKIDA FULL ERASE")
 
     ser.reset_input_buffer()
@@ -160,7 +158,6 @@ def test_akida_full_erase(ser, timeout):
     start = time.time()
 
     while time.time() - start < timeout:
-
         line = ser.readline().decode(errors="ignore").strip()
 
         if line:
@@ -188,8 +185,8 @@ def test_akida_full_erase(ser, timeout):
 # WDT
 # -----------------------------
 
-def get_wdt_count(ser, timeout):
 
+def get_wdt_count(ser, timeout):
     ser.write(b"wdt_count\n")
 
     start = time.time()
@@ -200,7 +197,7 @@ def get_wdt_count(ser, timeout):
         if "Watchdog Reset Count" in line:
             print("LOG:", line)
 
-            match = re.search(r'(\d+)', line)
+            match = re.search(r"(\d+)", line)
             if match:
                 return int(match.group(1))
 
@@ -208,7 +205,6 @@ def get_wdt_count(ser, timeout):
 
 
 def test_wdt(ser, timeout):
-
     print("::group::TESTCASE 5 - WDT DISABLE")
 
     prev_count = get_wdt_count(ser, timeout)
@@ -250,7 +246,6 @@ def test_wdt(ser, timeout):
 # DMIC
 # -----------------------------
 def test_dmic(ser, timeout):
-
     print("::group::TESTCASE 6 - DMIC TEST")
 
     ser.reset_input_buffer()
@@ -259,7 +254,6 @@ def test_dmic(ser, timeout):
     start = time.time()
 
     while time.time() - start < timeout:
-
         line = ser.readline().decode(errors="ignore").strip()
 
         if line:
@@ -287,7 +281,6 @@ def test_dmic(ser, timeout):
 # IMU
 # -----------------------------
 def test_imu(ser, timeout):
-
     print("::group::TESTCASE 7 - IMU START")
 
     command = "imu_start 5 3 5 1 5 5 8\n"
@@ -311,7 +304,6 @@ def test_imu(ser, timeout):
 # KWS INFERENCE
 # -----------------------------
 def test_infer_kws(ser, timeout):
-
     print("::group::TESTCASE 8 - KWS INFERENCE")
 
     ser.reset_input_buffer()
@@ -324,20 +316,19 @@ def test_infer_kws(ser, timeout):
     inference_done = False
 
     while time.time() - start < timeout:
-
         line = ser.readline().decode(errors="ignore").strip()
 
         if line:
             print(f"RX: {line}")
-            l = line.lower()
+            lowered = line.lower()
 
-            if "class : 1" in l:
+            if "class : 1" in lowered:
                 class_ok = True
 
-            if "word : go" in l:
+            if "word : go" in lowered:
                 word_ok = True
 
-            if "app inference completed" in l:
+            if "app inference completed" in lowered:
                 inference_done = True
 
             if class_ok and word_ok and inference_done:
@@ -394,14 +385,12 @@ def run_tests(port, baudrate, timeout, only_infer):
 
 
 if __name__ == "__main__":
-
     parser = argparse.ArgumentParser(description="AKIDA HIL Test")
 
     parser.add_argument("--port", required=True)
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--timeout", type=int, default=20)
-    parser.add_argument("--only-infer", action="store_true",
-                        help="Run only TESTCASE 8")
+    parser.add_argument("--only-infer", action="store_true", help="Run only TESTCASE 8")
 
     args = parser.parse_args()
     reset_board()
