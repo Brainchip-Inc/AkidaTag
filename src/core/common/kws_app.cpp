@@ -15,6 +15,7 @@
 #include <new>
 #include "akd_spi_flash_handler.h"
 #include "akida.h"
+#include "gpio/akd_wake_scope.h"
 #include "infer_utils.h"
 #include "kws_inputs.h"
 #include "nrf_spi.h"
@@ -379,20 +380,6 @@ static void akd_async_wake_reclaim_all(void) {
     }
 }
 #endif
-
-/* Holds a wake reference for a scope. infer() leaves by any of ten paths and
- * every one of them has to hand the reference back. */
-class AkdWakeScope {
-   public:
-    AkdWakeScope() {
-        akd_wake_get();
-    }
-    ~AkdWakeScope() {
-        akd_wake_put();
-    }
-    AkdWakeScope(const AkdWakeScope&) = delete;
-    AkdWakeScope& operator=(const AkdWakeScope&) = delete;
-};
 
 /** Work items for structured learning */
 static void learn_speech_end_handler(struct k_work* work);
