@@ -45,23 +45,23 @@ extern struct k_sem led_sem;
  * LED patterns.
  */
 typedef enum {
-  LED_STATE_NORMAL_APP,      /**< Normal application running */
-  LED_STATE_BLE_CONNECTED,   /**< BLE connected */
-  LED_STATE_MODEL_RECEIVING, /**< Model/firmware receiving over BLE */
-  LED_STATE_FLASH_WRITE,     /**< Flash write in progress */
-  LED_STATE_UPDATE_SUCCESS,  /**< Update completed successfully */
-  LED_STATE_UPDATE_FAILED,   /**< Update failed */
-  LED_STATE_LEARN_SPEAK_NOW, /**< Learning: prompting user to speak (Red ON) */
-  LED_STATE_KEYWORD_TRIGGERED, /**< Inference: keyword detected (Red short
-                                  flash) */
+    LED_STATE_NORMAL_APP,        /**< Normal application running */
+    LED_STATE_BLE_CONNECTED,     /**< BLE connected */
+    LED_STATE_MODEL_RECEIVING,   /**< Model/firmware receiving over BLE */
+    LED_STATE_FLASH_WRITE,       /**< Flash write in progress */
+    LED_STATE_UPDATE_SUCCESS,    /**< Update completed successfully */
+    LED_STATE_UPDATE_FAILED,     /**< Update failed */
+    LED_STATE_LEARN_SPEAK_NOW,   /**< Learning: prompting user to speak (Red ON) */
+    LED_STATE_KEYWORD_TRIGGERED, /**< Inference: keyword detected (Red short
+                                    flash) */
 } led_state_t;
 
 /**
  * @brief BLE connection state.
  */
 typedef enum {
-  BLE_NOT_CONNECTED = 0, /**< BLE not connected */
-  BLE_CONNECTED = 1,     /**< BLE connected */
+    BLE_NOT_CONNECTED = 0, /**< BLE not connected */
+    BLE_CONNECTED = 1,     /**< BLE connected */
 } ble_state;
 
 /**
@@ -89,7 +89,7 @@ void led_set_state(led_state_t state);
  * @param b Unused
  * @param c Unused
  */
-void led_ind_thread(void *a, void *b, void *c);
+void led_ind_thread(void* a, void* b, void* c);
 
 void process_led(void);
 
