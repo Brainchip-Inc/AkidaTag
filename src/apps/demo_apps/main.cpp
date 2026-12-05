@@ -80,13 +80,16 @@ static void akd_dbg_wake_take(void) {
     }
 }
 
-/* Hand the shell's wake reference back, or do nothing if it holds none. */
+#ifdef CONFIG_AKIDATAG_BOARD
+/* Hand the shell's wake reference back, or do nothing if it holds none. Only
+ * `akd_sleep`, an AkidaTag-only command, gives the reference back. */
 static void akd_dbg_wake_release(void) {
     if (akd_dbg_wake_held) {
         akd_dbg_wake_held = false;
         akd_wake_put();
     }
 }
+#endif
 
 /* Owns the boot wake reference that a successful gpio_init() leaves held, and
  * hands it back however main()'s boot sequence ends.
