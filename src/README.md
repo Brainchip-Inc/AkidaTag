@@ -755,6 +755,25 @@ Required keys: `app`, `model_name`, `output_dir` plus everything the chosen `app
 `silence_class`, `unknown_class`, `inference_mode`). Optional: `map_mode` (default 1),
 `akida_version` (default `v1`). The scripts report any missing keys by name.
 
+A fall detection model uses the same `demo_apps` profile with its own name, output directory and
+flash address. The firmware ignores the keyword-only fields, which the profile still requires:
+
+```yaml
+# .env/demo_apps/fall.yaml
+app: demo_apps
+model_name: fall                                 # selects the fall slot on the board
+output_dir: models/fall
+model_url: .env/models/fall_model.fbz            # supply your own local .fbz file or accessible URL
+map_mode: 2
+neurons_per_class: 1
+num_el_classes: 0
+flash_address: "0x201000"                        # the fall slot; keyword models use 0x101000
+mfcc_fs: 1.0                                     # unused by fall detection
+silence_class: 0                                 # unused by fall detection
+unknown_class: 255                               # unused by fall detection
+inference_mode: sync
+```
+
 ### Step 1 – Fetch & Convert the Model
 
 `fetch_model.py --config <file>` downloads the `.fbz` named by the config's `model_url` (or falls
@@ -1216,3 +1235,39 @@ The scoring pipeline uses **dequantized inference** with **softmax EMA smoothing
 4. **EMA smoothing** — An exponential moving average filter smooths the softmax scores across consecutive inference frames, controlled by the `alpha` parameter (`smoothed = alpha × current + (1 - alpha) × previous`). Higher alpha values respond faster but are noisier.
 
 5. **Chiming trigger** — A per-class counter increments each time the smoothed score exceeds the `score` threshold and resets to zero when it falls below. A keyword is triggered when any class counter reaches the `chiming` threshold. All counters reset after a trigger and during the debounce cooldown.
+
+### Fall Detection
+
+`src/core/common/fall_app.cpp` detects a fall from the ISM330 with a model on the AKD1500. The
+AKD1500 holds one model at a time, so fall detection and keyword spotting never run together:
+starting one stops the other and reprograms the AKD1500 from the started one's slot.
+
+- **Model and slot.** Upload a model named `fall` (see the `fall.yaml` config above). It is stored
+  in its own slot, with program data at `0x201000`, so the keyword model stays stored. The model
+  takes a `200 x 8 x 1` window and returns two classes, `no_fall` and `fall`. Installing it
+  stops whatever runs and leaves nothing running; the board still programs the keyword model at
+  boot.
+- **IMU.** `imu.c` configures the ISM330 at 208 Hz, ±8 g and ±1000 dps, polls it every 5 ms and
+  resamples the samples onto an exact 5 ms grid with a cubic spline. Each sample becomes eight
+  features, the three acceleration axes in g, the three angular rates in dps, and the magnitude
+  of each, z-scored with the training statistics, clipped to ±4 and quantised to 8 bits.
+- **Calibration.** Detection runs only once the IMU is calibrated. Calibration averages 2.5 s of
+  samples with the tag lying still, flat and top side up (the IMU's Z axis up), and stores
+  offsets that make the reading at rest 0, 0, +1 g and no rotation, until the next reboot. A
+  calibration taken while the tag moves or does not lie that way fails, and a failed calibration
+  clears the previous one.
+- **Detection.** A window of the last 200 samples is classified every 100 samples, on a work
+  queue of its own. As in keyword spotting, the fall probability is smoothed with an exponential
+  moving average (alpha 0.7); reaching 0.5 reports a fall and restarts the average, and further
+  windows within 2 s are not reported.
+
+Over Bluetooth, `8:fall,1` starts fall detection and `10:fall,0` stops it, `16` calibrates the
+IMU, and a fall arrives as `8:fall,<confidence>`. `docs/developer-guide.md` describes the
+commands in full. Fall detection stops when the phone disconnects.
+
+| Command | Description |
+| --- | --- |
+| `fall start` | Start fall detection, releasing the AKD1500 from keyword spotting |
+| `fall stop` | Stop fall detection; nothing else starts |
+| `fall calibrate` | Calibrate the IMU, with the tag lying still, flat and top side up |
+| `fall show` | Print whether it runs and is calibrated, and the window and detection counts |
