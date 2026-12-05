@@ -1172,6 +1172,13 @@ static void update_weights_to_mesh() {
 }
 
 static void read_learn_weights_from_flash(void) {
+    /* Nothing learned yet is a normal state, and fs_open() would log it as an error. */
+    struct fs_dirent entry;
+    if (fs_stat(LEARN_WEIGHTS_FILE_NAME, &entry) == -ENOENT) {
+        LOG_INF("No saved learn weights");
+        return;
+    }
+
     struct fs_file_t file;
     fs_file_t_init(&file);
 
@@ -1211,7 +1218,7 @@ static void read_learn_weights_from_flash(void) {
             reset_saved_weights();
         }
     } else {
-        LOG_ERR("read_learn_weights_from_flash: saved learn weights file open failed ");
+        LOG_ERR("read_learn_weights_from_flash: saved learn weights file open failed (%d)", ret);
     }
 }
 
