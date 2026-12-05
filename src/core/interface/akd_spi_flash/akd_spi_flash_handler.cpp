@@ -459,18 +459,19 @@ void init_akd_1500_spi_flash() {
  *    reference is part of preparing the bus, which is why it belongs here next
  *    to akida_config_spi(1) rather than at each call site: this covers the BLE
  *    model-update erase, the BLE chunk write, the readback validation and the
- *    `full_erase` shell command in one place. The reference is what keeps the
- *    KWS duty cycle from clock-gating the chip mid-erase: the inference that
- *    finishes while we hold the bus returns its own reference, sees ours still
- *    outstanding, and leaves SLEEP de-asserted.
+ *    `full_erase` and `akida flash_id` shell commands in one place. The
+ *    reference is what keeps the KWS duty cycle from clock-gating the chip
+ *    mid-erase: the inference that finishes while we hold the bus returns its
+ *    own reference, sees ours still outstanding, and leaves SLEEP de-asserted.
  *
  * 2. Access has to be SERIALISED. Three threads reach this code (the Bluetooth
- *    RX thread for a model update, the shell thread for `full_erase`, and the
- *    KWS inference path for boot validation and readback) and a flash operation
- *    holds the bus in MCU-master mode for hundreds of milliseconds. The mutex
- *    is about the bus alone - akida_config_spi(1) is global state, so two
- *    concurrent operations would interleave on one S2M feedthrough. It says
- *    nothing about the sleep state, which the wake count above owns.
+ *    RX thread for a model update, the shell thread for `full_erase`,
+ *    `akida flash_id` and `set`, and the KWS inference path for boot validation
+ *    and readback) and a flash operation holds the bus in MCU-master mode for
+ *    hundreds of milliseconds. The mutex is about the bus alone -
+ *    akida_config_spi(1) is global state, so two concurrent operations would
+ *    interleave on one S2M feedthrough. It says nothing about the sleep state,
+ *    which the wake count above owns.
  * ------------------------------------------------------------------------ */
 K_MUTEX_DEFINE(akd_flash_mutex);
 
@@ -656,9 +657,9 @@ static int cmd_akida_sram_test(const struct shell* shell, size_t argc, char** ar
 /**
  * @brief CLI command to read the SPI flash device ID.
  *
- * This command enables the SPI interface, reads the SPI flash ID
- * using spi_flash_read_id(), prints the result to the shell, and
- * then disables the SPI interface.
+ * This command claims the AKD1500 flash, reads the SPI flash ID using
+ * spi_flash_read_id(), releases the flash, and prints the result to the
+ * shell.
  *
  * @param shell Pointer to the shell instance.
  * @param argc  Number of command arguments.
@@ -667,9 +668,10 @@ static int cmd_akida_sram_test(const struct shell* shell, size_t argc, char** ar
  * @return 0 on success.
  */
 static int cmd_flash_id(const struct shell* shell, size_t argc, char** argv) {
-    akida_config_spi(1);
-    spi_flash_read_id(spi_driver);
-    akida_config_spi(0);
+    {
+        FlashClaim claim;
+        spi_flash_read_id(spi_driver);
+    }
     shell_print(shell, "SPI Flash ID read completed");
 
     return 0;
