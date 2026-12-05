@@ -5,7 +5,10 @@ The application uses the LittleFS file system and also keeps track of the number
 
 ### LED Indication
 
-This application provides visual status indication using Red and Green LEDs.  
+This application provides visual status indication on the board's LEDs: a red and
+a green LED on AkidaTag revision 1 and the nRF5340 DK, or a white LED and an RGB
+LED on AkidaTag revision 2. The firmware picks the behavior from the devicetree: a
+board that defines `led_white` and `led_blue` gets the white and RGB behavior.
 A dedicated Zephyr thread manages LED patterns based on the system state.
 
 ---
@@ -17,7 +20,7 @@ This application currently runs the following LED-related thread:
 - **LED Indication Thread**
   - **Function:** `led_ind_thread()`
   - **Responsibilities:**
-    - Controls the Red and Green LEDs.
+    - Controls the board's LEDs.
     - Displays device status using predefined LED patterns.
     - Monitors the global LED state (`current_state`).
     - Updates LED behavior based on the system state.
@@ -42,10 +45,19 @@ This allows the LED logic to operate in two modes:
 
 ### LED State Control
 
-- The LED behavior is controlled using the `led_set_state()` API.
-- The LED state is stored using atomic variables to ensure thread-safe access.
-- BLE connection status is updated through the `ble_connection_callback()` function.
-- Based on these states, the LED thread updates the LED patterns accordingly.
+The API is declared in `src/include/led/led_init.h`, so any application can use it:
+
+- `led_set_state()` sets the state the LEDs show, from the table below.
+- `ble_connection_callback()` reports whether a phone is connected.
+- `led_set_advertising()` reports whether the board is advertising over BLE.
+- `led_set_inference()` reports whether a use case is running inference, each use
+  case with its own `led_inference_t` bit.
+
+The LED state is stored using atomic variables to ensure thread-safe access, and
+the LED thread updates the LED patterns from these values. The BLE services report
+the connection and advertising. Keyword spotting reports inference whenever its
+pipeline enters or leaves inference, and fall detection while it classifies IMU
+windows.
 
 **Note:**  
 `CMAKE_EXTRA_ARGS+=(-DCONFIG_DK_BOARD=n)` disables the onboard LED.
@@ -54,14 +66,27 @@ This allows the LED logic to operate in two modes:
 
 ### LED Pin Configuration (According to schematic)
 
+Revision 1:
+
 | LED        | GPIO  | Pin | Active Level |
 |------------|-------|-----|--------------|
 | Red LED    | GPIO0 | 28  | Active High  |
 | Green LED  | GPIO0 | 27  | Active High  |
 
+Revision 2:
+
+| LED            | GPIO  | Pin | Active Level |
+|----------------|-------|-----|--------------|
+| White LED      | GPIO0 | 28  | Active High  |
+| RGB LED, red   | GPIO1 | 14  | Active High  |
+| RGB LED, green | GPIO0 | 27  | Active High  |
+| RGB LED, blue  | GPIO1 | 13  | Active High  |
+
 ---
 
 ### LED Behavior
+
+Revision 1 and the nRF5340 DK:
 
 | State           | Behavior |
 |-----------------|----------|
@@ -72,7 +97,26 @@ This allows the LED logic to operate in two modes:
 | UPDATE_SUCCESS  | Both LEDs blink 3 times, then restore runtime state based on BLE status |
 | UPDATE_FAILED   | Green OFF, Red ON |
 | EL_SPEAK_PROMPT (AkidaTag board)  | Red LED solid ON during each "speak now" prompt window in the edge-learning 5-utterance flow; cleared as soon as speech is detected or the flow is aborted/completed. Green LED behavior preserved. |
-| INFERENCE_TRIGGER (AkidaTag board)| Red LED flashes ~500 ms on every keyword prediction in inference mode for at-a-glance trigger confirmation. |
+| DETECTED (AkidaTag board)| Red LED flashes ~500 ms on every keyword or fall detection for at-a-glance trigger confirmation. |
+
+Revision 2: the white LED shows the BLE link in every state, and the RGB LED shows
+the state.
+
+| White LED | Meaning |
+|-----------|---------|
+| Blinking (about 1 s period) | Advertising, waiting for a phone to connect. Advertising starts at power-on. |
+| On | A phone is connected. |
+| Off | Not advertising and not connected, or the board is off. |
+
+| State           | RGB LED |
+|-----------------|---------|
+| NORMAL_APP / BLE_CONNECTED | Yellow while keyword spotting or fall detection runs inference, otherwise off |
+| MODEL_RECEIVING | Blue fast blink |
+| FLASH_WRITE / FLASH FULL_ERASE | Blue |
+| UPDATE_SUCCESS  | Green flashes 3 times, then the runtime state |
+| UPDATE_FAILED   | Red fast blink |
+| LEARN_SPEAK_NOW | Red during each "speak now" prompt window of edge learning, as on revision 1 |
+| DETECTED        | Green for 3 seconds (`LED_DETECTED_HOLD_MS`) on a keyword or a fall, then back to the runtime state |
 
 ### PDM MIC 
 This application uses the DMIC (PDM microphone) interface with PDM_CLK on P1.9 and PDM_DIN on P1.10.
