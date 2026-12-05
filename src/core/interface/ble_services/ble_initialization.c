@@ -1106,6 +1106,8 @@ static void connected_ble(struct bt_conn* conn, uint8_t err) {
     }
     led_set_state(LED_STATE_BLE_CONNECTED);
     ble_connection_callback(BLE_CONNECTED);
+    /* The controller stops connectable advertising once a central connects. */
+    led_set_advertising(false);
     LOG_INF("connected_ble\n");
     current_conn = bt_conn_ref(conn);
 
@@ -1181,6 +1183,7 @@ static void recycled_cb(void) {
     int err = bt_le_adv_start(BT_LE_ADV_PARAM(BT_LE_ADV_OPT_CONN, BT_GAP_ADV_FAST_INT_MIN_2,
                                               BT_GAP_ADV_FAST_INT_MAX_2, NULL),
                               ad, ARRAY_SIZE(ad), NULL, 0);
+    led_set_advertising(err == 0);
     if (err) {
         LOG_ERR("Advertising restart failed (err %d)\n", err);
     } else {
@@ -1360,6 +1363,7 @@ int ble_init(void)
     }
 
     LOG_INF("Advertising successfully started\n");
+    led_set_advertising(true);
     return 0;
 }
 

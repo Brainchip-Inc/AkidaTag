@@ -236,7 +236,7 @@ static void report_fall(float probability) {
         send_event(CMD_DEPLOY_START, "fall", probability * 100.0f);
     }
 #ifdef CONFIG_AKIDATAG_BOARD
-    led_set_state(LED_STATE_KEYWORD_TRIGGERED);
+    led_set_state(LED_STATE_DETECTED);
     k_sem_give(&led_sem);
 #endif
 }

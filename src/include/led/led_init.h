@@ -26,9 +26,15 @@ extern struct k_sem led_sem;
 
 /**
  * @brief Device Tree node labels for LEDs.
+ *
+ * Every board has a red and a green LED. A board that also has a blue and a
+ * white LED, such as AkidaTag revision 2, shows the BLE link on the white LED
+ * and everything else on its RGB LED.
  */
 #define RED_LED_NODE DT_NODELABEL(led_red)
 #define GREEN_LED_NODE DT_NODELABEL(led_green)
+#define BLUE_LED_NODE DT_NODELABEL(led_blue)
+#define WHITE_LED_NODE DT_NODELABEL(led_white)
 
 /**
  * @brief LED tick interval in milliseconds.
@@ -39,22 +45,36 @@ extern struct k_sem led_sem;
 #define LED_TICK_MS 120
 
 /**
+ * @brief How long the RGB LED shows a detection, in milliseconds.
+ */
+#define LED_DETECTED_HOLD_MS 3000
+
+/**
  * @brief LED indication states.
  *
  * Defines different system states represented through
  * LED patterns.
  */
 typedef enum {
-    LED_STATE_NORMAL_APP,        /**< Normal application running */
-    LED_STATE_BLE_CONNECTED,     /**< BLE connected */
-    LED_STATE_MODEL_RECEIVING,   /**< Model/firmware receiving over BLE */
-    LED_STATE_FLASH_WRITE,       /**< Flash write in progress */
-    LED_STATE_UPDATE_SUCCESS,    /**< Update completed successfully */
-    LED_STATE_UPDATE_FAILED,     /**< Update failed */
-    LED_STATE_LEARN_SPEAK_NOW,   /**< Learning: prompting user to speak (Red ON) */
-    LED_STATE_KEYWORD_TRIGGERED, /**< Inference: keyword detected (Red short
-                                    flash) */
+    LED_STATE_NORMAL_APP,      /**< Normal application running */
+    LED_STATE_BLE_CONNECTED,   /**< BLE connected */
+    LED_STATE_MODEL_RECEIVING, /**< Model/firmware receiving over BLE */
+    LED_STATE_FLASH_WRITE,     /**< Flash write in progress */
+    LED_STATE_UPDATE_SUCCESS,  /**< Update completed successfully */
+    LED_STATE_UPDATE_FAILED,   /**< Update failed */
+    LED_STATE_LEARN_SPEAK_NOW, /**< Learning: prompting user to speak (Red ON) */
+    LED_STATE_DETECTED,        /**< Inference detected something, such as a keyword */
 } led_state_t;
+
+/**
+ * @brief Use cases that report a running inference to the LED subsystem.
+ *
+ * Each use case sets and clears only its own bit, so one stopping never hides
+ * another that runs.
+ */
+typedef enum {
+    LED_INFERENCE_KWS = BIT(0), /**< Keyword spotting */
+} led_inference_t;
 
 /**
  * @brief BLE connection state.
@@ -65,7 +85,7 @@ typedef enum {
 } ble_state;
 
 /**
- * @brief Initialize LED GPIOs and create LED indication thread.
+ * @brief Configure every LED GPIO the board has as an output, off.
  *
  * @return 0 on success, negative error code on failure.
  */
@@ -102,5 +122,26 @@ bool is_ble_connected(void);
  * @param connected BLE_CONNECTED or BLE_NOT_CONNECTED
  */
 void ble_connection_callback(bool connected);
+
+/**
+ * @brief Notify the LED subsystem whether the board is advertising over BLE.
+ *
+ * A board with a white LED blinks it while advertising and keeps it on while
+ * connected. Other boards ignore this.
+ *
+ * @param advertising true once advertising starts, false once it stops.
+ */
+void led_set_advertising(bool advertising);
+
+/**
+ * @brief Notify the LED subsystem whether a use case is running inference.
+ *
+ * A board with an RGB LED shows solid yellow while any use case runs inference
+ * and no other state is showing. Other boards ignore this.
+ *
+ * @param use_case The use case reporting.
+ * @param running true while it runs inference, false once it stops.
+ */
+void led_set_inference(led_inference_t use_case, bool running);
 
 #endif /* _LED_INIT_H */

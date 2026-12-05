@@ -440,6 +440,7 @@ static void kws_set_edge_state(uint32_t next) {
     }
     k_mutex_unlock(&akd_wake_owner_lock);
 
+    led_set_inference(LED_INFERENCE_KWS, next == STATE_INFERENCE);
     if (prev != next) {
         kws_state_report();
     }
@@ -1663,7 +1664,7 @@ static void kws_post_processing(uint32_t dma_time, uint32_t inf_time) {
         }
         last_trigger_time_ms = time_ms();
 #ifdef CONFIG_AKIDATAG_BOARD
-        led_set_state(LED_STATE_KEYWORD_TRIGGERED);
+        led_set_state(LED_STATE_DETECTED);
         k_sem_give(&led_sem);
 #endif
         reset_stale_inference_data();
