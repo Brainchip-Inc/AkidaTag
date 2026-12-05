@@ -168,12 +168,17 @@ extern "C" void msleep(uint32_t duration) {
     k_sleep(K_MSEC(duration));
 }
 
+/* Ends in k_panic() rather than exit(): the libc exit() spins forever, which looks
+ * like a hang until the watchdog fires, while the kernel fatal error path logs the
+ * faulting thread and resets the board at once. */
 void panic(const char* format, ...) {
     va_list args;
     va_start(args, format);
     vfprintf(stderr, format, args);
     va_end(args);
-    exit(EXIT_FAILURE);
+    fputc('\n', stderr);
+    k_panic();
+    CODE_UNREACHABLE;
 }
 
 K_THREAD_STACK_DEFINE(cli_worker_stack, CONFIG_SHELL_STACK_SIZE);
