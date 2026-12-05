@@ -1,6 +1,7 @@
 #ifndef _IMU_H
 #define _IMU_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/i2c.h>
@@ -179,8 +180,70 @@ struct ism330_data {
     int16_t gyro[3];
 };
 
+/** IMU sample in physical units, with the calibration offsets removed. */
+struct imu_sample {
+    float acc[SEN_DATA_COUNT];  /**< acceleration in g */
+    float gyro[SEN_DATA_COUNT]; /**< angular rate in dps */
+};
+
+/** Receives each sample of a stream, on the IMU thread. */
+typedef void (*imu_sample_cb_t)(const struct imu_sample* sample);
+
+/** Spacing of the fixed time grid a stream delivers samples on (200 Hz). */
+#define IMU_STREAM_PERIOD_MS 5
+
 /* Public APIs */
 int32_t imu_init();
 void imu_data_thread(void* a, void* b, void* c);
+
+/**
+ * @brief Configure both sensors and wait for the new settings to settle.
+ *
+ * @param odr      Output data rate code for both sensors, ism_xl_odr_t encoding.
+ * @param acc_fs   Accelerometer full scale, ism_xl_fs_t.
+ * @param gyro_fs  Gyroscope full scale, ism_g_fs_t.
+ * @return 0, -ENODEV before the IMU thread has found the sensor, -EINVAL for
+ *         codes out of range, or -EIO when the sensor does not answer.
+ */
+int imu_configure(uint8_t odr, uint8_t acc_fs, uint8_t gyro_fs);
+
+/**
+ * @brief Measure the sensor offsets while the device lies still and flat, with
+ *        its Z axis up.
+ *
+ * Averages about 2.5 s of raw samples at the configured settings, which must use
+ * the +-8 g accelerometer range. The offsets make the reading at rest 0, 0, +1 g
+ * and no rotation, and stay valid while the ranges are unchanged. They last
+ * until the next calibration or a reboot; a failed calibration clears them.
+ *
+ * @return 0, -EBUSY while a stream runs, -EINVAL at another accelerometer range,
+ *         -EIO when the sensor does not answer, or -EAGAIN when the device moved
+ *         or did not lie flat with its Z axis up.
+ */
+int imu_calibrate(void);
+
+/**
+ * @brief Tell whether the last calibration succeeded.
+ */
+bool imu_is_calibrated(void);
+
+/**
+ * @brief Deliver calibrated samples to @p cb on a fixed IMU_STREAM_PERIOD_MS
+ *        grid until imu_stream_stop().
+ *
+ * Polls the configured sensor and resamples the timestamped readings onto the
+ * grid with a cubic spline, so scheduling jitter does not reach @p cb.
+ *
+ * @param cb  Receives each sample on the IMU thread; must return quickly.
+ * @return 0, or -ENOTSUP when the IMU is built for FIFO interrupt mode.
+ */
+int imu_stream_start(imu_sample_cb_t cb);
+
+/**
+ * @brief Stop the stream and power the sensors down. Calibration is kept.
+ *
+ * A sample being delivered as this is called can still reach the callback.
+ */
+void imu_stream_stop(void);
 
 #endif /* ACC_GYRO_H_ */

@@ -31,13 +31,50 @@ static uint32_t error_count = 0;
 
 static atomic_t is_imu_start;
 
-struct imu_sample {
-    float acc[SEN_DATA_COUNT];
-    float gyro[SEN_DATA_COUNT];
-};
-
 static float acc_sens;
 static float gyr_sens;
+
+/* Set by the IMU thread once imu_init() has found the sensor. */
+static atomic_t imu_ready;
+
+/* Calibration: about 2.5 s of samples, 5 ms apart. */
+#define CAL_SAMPLES 500
+#define CAL_SAMPLE_MS 5
+/* One g in raw accelerometer counts at +-8 g, 0.244 mg per count. */
+#define ACC_1G_RAW 4098
+/* Lying flat with the Z axis up: Z reads about +1 g, X and Y at most a quarter
+ * of it, about 14 degrees of tilt. */
+#define CAL_MIN_Z_RAW (ACC_1G_RAW * 3 / 4)
+#define CAL_MAX_Z_RAW (ACC_1G_RAW * 5 / 4)
+#define CAL_MAX_TILT_RAW (ACC_1G_RAW / 4)
+/* Largest peak-to-peak spread of one axis while the device must be still. */
+#define CAL_MAX_ACC_SPREAD_G 0.1f
+#define CAL_MAX_GYRO_SPREAD_DPS 10.0f
+
+/* Offsets in raw counts at the ranges the calibration ran at. */
+static int32_t acc_offset[SEN_DATA_COUNT];
+static int32_t gyro_offset[SEN_DATA_COUNT];
+static atomic_t calibrated;
+
+/* Stream: the sensor is polled every STREAM_POLL_MS and the timestamped readings
+ * are resampled onto a fixed IMU_STREAM_PERIOD_MS grid with a natural cubic
+ * spline through four readings, so polling jitter does not reach the consumer. */
+#define STREAM_POLL_MS 5
+#define IMU_CHANNELS (2 * SEN_DATA_COUNT)
+#define SPLINE_KNOTS 4
+#define STREAM_HISTORY 6
+
+static atomic_t stream_active;
+#if !CONFIG_IMU_USE_INTERRUPT
+static atomic_t stream_restart;
+static imu_sample_cb_t stream_cb;
+
+/* Most recent readings, oldest first, channels ordered acc xyz then gyro xyz. */
+static int64_t history_ms[STREAM_HISTORY];
+static float history[STREAM_HISTORY][IMU_CHANNELS];
+static int history_count;
+static int64_t next_grid_ms;
+#endif
 
 #if CONFIG_IMU_USE_INTERRUPT
 static float acc_filt[SEN_DATA_COUNT];
@@ -110,9 +147,9 @@ static void imu_int_cb(const struct device* dev, struct gpio_callback* cb, uint3
  * Sets the global accelerometer and gyroscope sensitivity scaling factors
  * based on the configured full-scale range.
  */
-void imu_update_sensitivity(void) {
-    acc_sens = acc_sens_mg_per_lsb[CONFIG_IMU_ACC_FS];
-    gyr_sens = gyr_sens_mdps_per_lsb[CONFIG_IMU_GYRO_FS];
+static void imu_update_sensitivity(void) {
+    acc_sens = acc_sens_mg_per_lsb[imu_acc_fs];
+    gyr_sens = gyr_sens_mdps_per_lsb[imu_gyro_fs];
 }
 
 /**
@@ -469,20 +506,300 @@ int32_t imu_init(void) {
  * without using the FIFO.
  *
  * @param d Pointer to structure where raw data will be stored
+ * @return 0, or the I2C error
  */
 
-static void imu_read_raw(struct ism330_data* d) {
+static int imu_read_raw(struct ism330_data* d) {
     uint8_t raw[RAW_DATA_POLL_SIZE];
 
-    i2c_burst_read_dt(&dev_i2c, ISM_OUTX_L_XL, raw, RAW_DATA_POLL_SIZE);
+    int ret = i2c_burst_read_dt(&dev_i2c, ISM_OUTX_L_XL, raw, RAW_DATA_POLL_SIZE);
+    if (ret) {
+        return ret;
+    }
     d->accel[0] = (int16_t)(raw[1] << 8 | raw[0]);
     d->accel[1] = (int16_t)(raw[3] << 8 | raw[2]);
     d->accel[2] = (int16_t)(raw[5] << 8 | raw[4]);
 
-    i2c_burst_read_dt(&dev_i2c, ISM_OUTX_L_G, raw, RAW_DATA_POLL_SIZE);
+    ret = i2c_burst_read_dt(&dev_i2c, ISM_OUTX_L_G, raw, RAW_DATA_POLL_SIZE);
+    if (ret) {
+        return ret;
+    }
     d->gyro[0] = (int16_t)(raw[1] << 8 | raw[0]);
     d->gyro[1] = (int16_t)(raw[3] << 8 | raw[2]);
     d->gyro[2] = (int16_t)(raw[5] << 8 | raw[4]);
+    return 0;
+}
+
+#if !CONFIG_IMU_USE_INTERRUPT
+/**
+ * @brief Remove the calibration offsets from a raw reading and convert it to g
+ *        and dps.
+ *
+ * @param d    Raw reading.
+ * @param out  Receives acc xyz in g, then gyro xyz in dps.
+ */
+static void imu_raw_to_calibrated(const struct ism330_data* d, float out[IMU_CHANNELS]) {
+    for (int i = 0; i < SEN_DATA_COUNT; i++) {
+        out[i] = ((int32_t)d->accel[i] - acc_offset[i]) * acc_sens / MG_PER_G;
+        out[SEN_DATA_COUNT + i] = ((int32_t)d->gyro[i] - gyro_offset[i]) * gyr_sens / MDPS_PER_DPS;
+    }
+}
+
+/**
+ * @brief Evaluate a natural cubic spline through four knots at one time.
+ *
+ * Times are taken relative to the first knot, which keeps them small enough for
+ * float precision. The target must lie between the second and third knots.
+ *
+ * @param t_ms      Knot times in milliseconds, increasing.
+ * @param y         Knot values, one row per knot.
+ * @param target_ms Time to evaluate at.
+ * @param out       Receives the interpolated value of every channel.
+ */
+static void spline_eval4(const int64_t t_ms[SPLINE_KNOTS],
+                         const float y[SPLINE_KNOTS][IMU_CHANNELS], int64_t target_ms,
+                         float out[IMU_CHANNELS]) {
+    float t1 = (float)(t_ms[1] - t_ms[0]);
+    float t2 = (float)(t_ms[2] - t_ms[0]);
+    float t3 = (float)(t_ms[3] - t_ms[0]);
+    float x = (float)(target_ms - t_ms[0]);
+
+    float h0 = t1;
+    float h1 = t2 - t1;
+    float h2 = t3 - t2;
+
+    /* Second derivatives M1 and M2 at the inner knots, with M0 = M3 = 0. */
+    float a11 = 2.0f * (h0 + h1);
+    float a22 = 2.0f * (h1 + h2);
+    float det = a11 * a22 - h1 * h1;
+
+    float a = (t2 - x) / h1;
+    float b = (x - t1) / h1;
+    for (int c = 0; c < IMU_CHANNELS; c++) {
+        float rhs1 = 6.0f * ((y[2][c] - y[1][c]) / h1 - (y[1][c] - y[0][c]) / h0);
+        float rhs2 = 6.0f * ((y[3][c] - y[2][c]) / h2 - (y[2][c] - y[1][c]) / h1);
+        float m1 = (rhs1 * a22 - h1 * rhs2) / det;
+        float m2 = (a11 * rhs2 - h1 * rhs1) / det;
+
+        out[c] = a * y[1][c] + b * y[2][c] +
+                 ((a * a * a - a) * m1 + (b * b * b - b) * m2) * (h1 * h1) / 6.0f;
+    }
+}
+
+/**
+ * @brief Hand one grid sample to the stream callback.
+ *
+ * @param value  Acc xyz in g, then gyro xyz in dps.
+ */
+static void stream_deliver(const float value[IMU_CHANNELS]) {
+    struct imu_sample sample;
+
+    memcpy(sample.acc, &value[0], sizeof(sample.acc));
+    memcpy(sample.gyro, &value[SEN_DATA_COUNT], sizeof(sample.gyro));
+    stream_cb(&sample);
+}
+
+/**
+ * @brief Add one timestamped reading and deliver every grid sample it completes.
+ *
+ * A grid time is interpolated once four readings surround it, two on each side.
+ * After a stall longer than the history covers, the grid restarts from the
+ * newest reading rather than inventing the samples it missed.
+ *
+ * @param t_ms   Time of the reading in milliseconds.
+ * @param value  Acc xyz in g, then gyro xyz in dps.
+ */
+static void stream_push(int64_t t_ms, const float value[IMU_CHANNELS]) {
+    if (history_count == STREAM_HISTORY) {
+        memmove(&history_ms[0], &history_ms[1], (STREAM_HISTORY - 1) * sizeof(history_ms[0]));
+        memmove(&history[0], &history[1], (STREAM_HISTORY - 1) * sizeof(history[0]));
+        history_count--;
+    }
+    history_ms[history_count] = t_ms;
+    memcpy(history[history_count], value, sizeof(history[0]));
+    history_count++;
+
+    if (next_grid_ms < history_ms[0]) {
+        next_grid_ms = t_ms + IMU_STREAM_PERIOD_MS;
+    }
+
+    for (int k = 1; k + 2 < history_count; k++) {
+        while (history_ms[k] <= next_grid_ms && next_grid_ms < history_ms[k + 1]) {
+            float out[IMU_CHANNELS];
+
+            spline_eval4(&history_ms[k - 1], &history[k - 1], next_grid_ms, out);
+            stream_deliver(out);
+            next_grid_ms += IMU_STREAM_PERIOD_MS;
+        }
+    }
+}
+
+/**
+ * @brief Read the sensor once and feed the reading to the stream.
+ */
+static void stream_poll(void) {
+    struct ism330_data raw;
+    float value[IMU_CHANNELS];
+
+    if (atomic_cas(&stream_restart, 1, 0)) {
+        history_count = 0;
+        next_grid_ms = k_uptime_get();
+    }
+    if (imu_read_raw(&raw)) {
+        return;
+    }
+    imu_raw_to_calibrated(&raw, value);
+    stream_push(k_uptime_get(), value);
+}
+#endif /* !CONFIG_IMU_USE_INTERRUPT */
+
+int imu_configure(uint8_t odr, uint8_t acc_fs, uint8_t gyro_fs) {
+    if (!atomic_get(&imu_ready)) {
+        return -ENODEV;
+    }
+    if (odr > IMU_ODR_MAX || acc_fs > IMU_ACC_FS_MAX || gyro_fs > IMU_GYRO_FS_MAX) {
+        return -EINVAL;
+    }
+    imu_acc_odr = odr;
+    imu_gyro_odr = odr;
+    imu_acc_fs = acc_fs;
+    imu_gyro_fs = gyro_fs;
+    if (ism330_configure()) {
+        return -EIO;
+    }
+    imu_update_sensitivity();
+    /* Let the new rate and range settle, as imu_start does. */
+    k_msleep(100);
+    return 0;
+}
+
+/**
+ * @brief Tell whether every channel stayed still during a calibration.
+ *
+ * @param low   Lowest raw reading of each channel, acc xyz then gyro xyz.
+ * @param high  Highest raw reading of each channel.
+ * @return true when no channel's peak-to-peak spread exceeds its limit.
+ */
+static bool calibration_was_still(const int16_t low[IMU_CHANNELS],
+                                  const int16_t high[IMU_CHANNELS]) {
+    for (int i = 0; i < IMU_CHANNELS; i++) {
+        bool is_acc = i < SEN_DATA_COUNT;
+        float spread =
+            (high[i] - low[i]) * (is_acc ? acc_sens / MG_PER_G : gyr_sens / MDPS_PER_DPS);
+        if (spread > (is_acc ? CAL_MAX_ACC_SPREAD_G : CAL_MAX_GYRO_SPREAD_DPS)) {
+            LOG_ERR("Calibration: channel %d moved by %.3f", i, (double)spread);
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * @brief Tell whether the device lay flat with its Z axis up during a
+ *        calibration.
+ *
+ * @param acc_mean  Mean raw accelerometer reading, xyz.
+ * @return true when Z reads about +1 g and X and Y close to zero.
+ */
+static bool calibration_was_flat(const int32_t acc_mean[SEN_DATA_COUNT]) {
+    if (acc_mean[2] < CAL_MIN_Z_RAW || acc_mean[2] > CAL_MAX_Z_RAW ||
+        abs(acc_mean[0]) > CAL_MAX_TILT_RAW || abs(acc_mean[1]) > CAL_MAX_TILT_RAW) {
+        LOG_ERR("Calibration: not lying flat with Z up, acc reads %d %d %d raw", acc_mean[0],
+                acc_mean[1], acc_mean[2]);
+        return false;
+    }
+    return true;
+}
+
+int imu_calibrate(void) {
+    int32_t sum[IMU_CHANNELS] = {0};
+    int32_t acc_mean[SEN_DATA_COUNT];
+    int16_t low[IMU_CHANNELS];
+    int16_t high[IMU_CHANNELS];
+
+    if (atomic_get(&stream_active)) {
+        return -EBUSY;
+    }
+    if (imu_acc_fs != ISM_XL_FS_8G) {
+        return -EINVAL;
+    }
+    for (int i = 0; i < IMU_CHANNELS; i++) {
+        low[i] = INT16_MAX;
+        high[i] = INT16_MIN;
+    }
+    atomic_clear(&calibrated);
+    for (int n = 0; n < CAL_SAMPLES; n++) {
+        struct ism330_data raw;
+
+        if (imu_read_raw(&raw)) {
+            return -EIO;
+        }
+        for (int i = 0; i < IMU_CHANNELS; i++) {
+            int16_t value = i < SEN_DATA_COUNT ? raw.accel[i] : raw.gyro[i - SEN_DATA_COUNT];
+            sum[i] += value;
+            low[i] = MIN(low[i], value);
+            high[i] = MAX(high[i], value);
+        }
+        k_msleep(CAL_SAMPLE_MS);
+    }
+    for (int i = 0; i < SEN_DATA_COUNT; i++) {
+        acc_mean[i] = sum[i] / CAL_SAMPLES;
+    }
+    if (!calibration_was_still(low, high) || !calibration_was_flat(acc_mean)) {
+        return -EAGAIN;
+    }
+
+    for (int i = 0; i < SEN_DATA_COUNT; i++) {
+        acc_offset[i] = acc_mean[i];
+        gyro_offset[i] = sum[SEN_DATA_COUNT + i] / CAL_SAMPLES;
+    }
+    acc_offset[2] -= ACC_1G_RAW;
+    LOG_INF("Calibrated: acc offset %d %d %d, gyro offset %d %d %d (raw counts)", acc_offset[0],
+            acc_offset[1], acc_offset[2], gyro_offset[0], gyro_offset[1], gyro_offset[2]);
+    atomic_set(&calibrated, 1);
+    return 0;
+}
+
+bool imu_is_calibrated(void) {
+    return atomic_get(&calibrated) != 0;
+}
+
+int imu_stream_start(imu_sample_cb_t cb) {
+#if CONFIG_IMU_USE_INTERRUPT
+    ARG_UNUSED(cb);
+    return -ENOTSUP;
+#else
+    stream_cb = cb;
+    atomic_set(&stream_restart, 1);
+    atomic_set(&stream_active, 1);
+    return 0;
+#endif
+}
+
+/**
+ * @brief Put the FIFO in bypass and power both sensors down.
+ */
+static void ism330_power_down(void) {
+    uint8_t buf[REG_BUF_SIZE];
+
+    buf[0] = ISM_FIFO_CTRL4;
+    buf[1] = REG_RESET;
+    i2c_write_dt(&dev_i2c, buf, sizeof(buf));
+
+    buf[0] = ISM_CTRL1_XL;
+    buf[1] = REG_RESET;
+    i2c_write_dt(&dev_i2c, buf, sizeof(buf));
+
+    buf[0] = ISM_CTRL2_G;
+    buf[1] = REG_RESET;
+    i2c_write_dt(&dev_i2c, buf, sizeof(buf));
+}
+
+void imu_stream_stop(void) {
+    atomic_clear(&stream_active);
+    if (atomic_get(&imu_ready)) {
+        ism330_power_down();
+    }
 }
 
 static bool imu_validate_config(void) {
@@ -615,21 +932,8 @@ static int32_t cmd_imu_start(const struct shell* shell, size_t argc, char** argv
  */
 
 static int32_t cmd_imu_stop(const struct shell* shell, size_t argc, char** argv) {
-    uint8_t buf[REG_BUF_SIZE];
-
     atomic_set(&is_imu_start, IMU_ACQ_STOP);
-
-    buf[0] = ISM_FIFO_CTRL4;
-    buf[1] = REG_RESET;
-    i2c_write_dt(&dev_i2c, buf, sizeof(buf));
-
-    buf[0] = ISM_CTRL1_XL;
-    buf[1] = REG_RESET;
-    i2c_write_dt(&dev_i2c, buf, sizeof(buf));
-
-    buf[0] = ISM_CTRL2_G;
-    buf[1] = REG_RESET;
-    i2c_write_dt(&dev_i2c, buf, sizeof(buf));
+    ism330_power_down();
 
 #if CONFIG_IMU_USE_INTERRUPT
     LOG_INF("=== STATISTICS ===");
@@ -665,6 +969,7 @@ void imu_data_thread(void* a, void* b, void* c) {
         LOG_ERR("IMU init failed: %d", ret);
         return;
     }
+    atomic_set(&imu_ready, 1);
     LOG_INF("IMU thread started ");
 
     while (1) {
@@ -682,12 +987,16 @@ void imu_data_thread(void* a, void* b, void* c) {
             k_msleep(SAMPLE_DELAY_MS);
         }
 #else
-        struct ism330_data data = {0};
-        if (atomic_get(&is_imu_start)) {
-            imu_read_raw(&data);
+        if (atomic_get(&stream_active)) {
+            stream_poll();
+            k_msleep(STREAM_POLL_MS);
+        } else {
+            struct ism330_data data = {0};
+            if (atomic_get(&is_imu_start)) {
+                imu_read_raw(&data);
+            }
+            k_msleep(SAMPLE_DELAY_MS);
         }
-
-        k_msleep(SAMPLE_DELAY_MS);
 #endif
 #if IS_ENABLED(CONFIG_WDT_ENABLE)
         /* Mark thread as healthy */
