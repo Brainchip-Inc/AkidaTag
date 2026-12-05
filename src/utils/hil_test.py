@@ -83,6 +83,13 @@ def test_akida_sram(ser, timeout):
         if line:
             print(f"RX: {line}")
 
+            # The firmware refuses once a model is loaded, because the SRAM block
+            # the test writes then holds the model's DMA descriptors.
+            if "akida sram_test refused" in line.lower():
+                print("TESTCASE 2 SKIPPED - model loaded, SRAM test refused")
+                print("::endgroup::")
+                return True
+
             if "sanity test of 1 mb sram" in line.lower():
                 if "passed" in line.lower():
                     print("TESTCASE 2 PASSED")

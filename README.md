@@ -195,6 +195,11 @@ when the new count is greater than the previous one, and fails when the count ca
 read or has not increased. Test case 6 fails on `DMIC timeout`, `DMIC init failed` or
 `DMIC start failed`.
 
+Test case 2 runs only on a board with no model loaded. Once a model is loaded the firmware
+refuses `akida sram_test`, because the SRAM block the test writes holds the model's DMA
+descriptors, and the test reports `TESTCASE 2 SKIPPED` and lets the run continue. The boot
+log still carries the same SRAM test, run before the model is programmed.
+
 ### Running the tests
 
 ```bash
