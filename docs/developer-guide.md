@@ -501,7 +501,8 @@ values are button presses to the firmware's state machine, not instructions:
 1 to 3 mean nothing outside class selection, except that 1 or 3 during learning ends the session
 early, keeping what it learned. The ATT write response only means the board received the
 command; the state report shows what it did. A command is ignored with a log line when the
-loaded model cannot learn, except that 0 still turns edge learning off if it is on.
+loaded model cannot learn, except that 0 still turns edge learning off if it is on. Installing
+a model ends edge learning first, as 0 does.
 
 **Firmware update** uses the standard MCUmgr SMP service with the image, OS and statistics
 groups, so `smpmgr`, nRF Connect for Mobile and BrainChip Connect all work.

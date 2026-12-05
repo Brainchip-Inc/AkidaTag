@@ -1017,6 +1017,18 @@ static void end_edge_learning(void) {
     }
 }
 
+/* A model install replaces the program edge learning runs on, so end edge
+ * learning as turning it off does, and wait for its work so that none of it
+ * reaches the AKD1500 while the new model is programmed. */
+static void end_edge_learning_for_install(void) {
+    struct k_work_sync sync;
+
+    k_work_cancel_sync(&enter_learn_select_work, &sync);
+    end_edge_learning();
+    k_work_cancel_sync(&learn_process_work, &sync);
+    k_work_cancel_sync(&akd_learn_fetch_work, &sync);
+}
+
 extern "C" int kws_app_set_inference(bool run) {
     if (!in_edge_learning()) {
         return run ? kws_app_start() : kws_app_stop();
@@ -2421,6 +2433,7 @@ extern "C" int infer(int app_index_l) {
         return -1;
     }
     AkdWakeScope akd_wake; /* awake for programming + inference, every exit path */
+    end_edge_learning_for_install();
 
     /* [bench] app end-to-end starts here (whole infer() call). */
     uint64_t bench_t0 = time_ms();
