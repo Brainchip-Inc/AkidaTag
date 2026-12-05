@@ -15,6 +15,10 @@ CMD_APP_INFO. Every command is held for longer than the watchdog period before
 the board is declared alive, and the toggle is repeated in both directions and
 in a rapid burst because a handler that survives once is not a fixed handler.
 
+After each step that changes it, the board's state report (CMD_KWS_STATE) must
+show the state the step leads to, and a class label must be stored and read
+back, or refused for the right reason.
+
 The last phase drives the state machine into a learning session and back out,
 which the board confirms with its learning-started acknowledgement. Nothing is
 spoken at the board: whether a keyword registers depends on the room and the
@@ -44,7 +48,10 @@ EDGE_ACK_CHAR_UUID = "f000bb12-0111-9000-c000-000000000000"
 CMD_APP_INFO = 5
 CMD_DEPLOY_START = 8
 CMD_DEPLOY_STOP = 10
+CMD_KWS_STATE = 15
 ACK_DONE = 0xAA
+FRAME_SINGLE = 0
+FRAME_MF_START = 1
 FRAME_MF_LAST = 3
 
 EDGE_TOGGLE = 0
@@ -107,11 +114,16 @@ class BoardLink:
         if self.client.is_connected:
             await self.client.disconnect()
 
-    async def send_nus_command(self, command):
+    async def send_nus_command(self, command, payload=""):
         """Send one command frame in the phone's `<ft>,<idx>,<len>,<cmd>:` format."""
-        frame = f"1,0,0,{command}:\r".encode()
-        print(f"{self.stamp()} -> NUS command {command}")
+        frame = f"1,0,0,{command}:{payload}\r".encode()
+        print(f"{self.stamp()} -> NUS command {command}:{payload}")
         await self.client.write_gatt_char(NUS_RX_CHAR_UUID, frame, response=False)
+
+    def forget_nus_frames(self):
+        """Drop the NUS frames received so far."""
+        while not self.nus_frames.empty():
+            self.nus_frames.get_nowait()
 
     async def wait_nus_frame(self, matches, timeout):
         """Return the first queued NUS frame accepted by `matches`, or None."""
@@ -185,6 +197,112 @@ class BoardLink:
         return frame is not None
 
 
+def split_frame(frame):
+    """Return (frame type, command, data) of a NUS frame, or None."""
+    fields = frame.rstrip("\r").split(",", 3)
+    if len(fields) < 4:
+        return None
+    command, _, data = fields[3].partition(":")
+    try:
+        return int(fields[0]), int(command), data
+    except ValueError:
+        return None
+
+
+def is_state_report_frame(frame):
+    """Return True for a frame of a state report, not a label reply."""
+    parts = split_frame(frame)
+    return (
+        parts is not None
+        and parts[1] == CMD_KWS_STATE
+        and not parts[2].startswith("LABEL:")
+    )
+
+
+def parse_state_report(data):
+    """Turn the joined data of a state report into a dict, or None."""
+    fields = data.split(",")
+    try:
+        inference, edge, selected, count = (int(value) for value in fields[:4])
+        classes = [
+            {"learned": int(fields[i + 1]), "label": fields[i + 2]}
+            for i in range(4, 4 + 3 * count, 3)
+        ]
+    except (ValueError, IndexError):
+        print(f"malformed state report {data!r}")
+        return None
+    return {
+        "inference": inference,
+        "edge": edge,
+        "selected": selected,
+        "count": count,
+        "classes": classes,
+    }
+
+
+async def request_state(link):
+    """Ask for the state report and return it as a dict, or None."""
+    link.forget_nus_frames()
+    await link.send_nus_command(CMD_KWS_STATE, "GET")
+    deadline = time.monotonic() + ANSWER_TIMEOUT_S
+    parts = None
+    while True:
+        frame = await link.wait_nus_frame(
+            is_state_report_frame, deadline - time.monotonic()
+        )
+        if frame is None:
+            return None
+        frame_type, _, data = split_frame(frame)
+        if frame_type in (FRAME_SINGLE, FRAME_MF_START):
+            parts = []
+        if parts is None:
+            continue
+        parts.append(data)
+        if frame_type in (FRAME_SINGLE, FRAME_MF_LAST):
+            return parse_state_report("".join(parts))
+
+
+async def expect_state(link, label, **expected):
+    """Pass when the state report has the values given in `expected`."""
+    report = await request_state(link)
+    if report is None or any(report[k] != v for k, v in expected.items()):
+        print(f"FAIL {label}: state {report}, expected {expected}")
+        return False
+    print(f"PASS {label}: state {report}")
+    return True
+
+
+async def set_label(link, index, text, expected_reply):
+    """Set the label of class `index` and pass when the reply is as expected."""
+    link.forget_nus_frames()
+    await link.send_nus_command(CMD_KWS_STATE, f"LABEL:{index}:{text}")
+    prefix = f"LABEL:{index}:"
+
+    def is_reply(frame):
+        parts = split_frame(frame)
+        return parts is not None and parts[2].startswith(prefix)
+
+    frame = await link.wait_nus_frame(is_reply, ANSWER_TIMEOUT_S)
+    reply = split_frame(frame)[2] if frame else None
+    if reply != prefix + expected_reply:
+        print(f"FAIL label {text!r}: reply {reply!r}, expected {expected_reply!r}")
+        return False
+    return True
+
+
+async def expect_label(link, index, text):
+    """Pass when class `index` shows `text`, or its default label for None."""
+    report = await request_state(link)
+    if report is None or index >= report["count"]:
+        print(f"FAIL label: no class {index} in {report}")
+        return False
+    label = report["classes"][index]["label"]
+    passed = label.startswith("cls_") if text is None else label == text
+    if not passed:
+        print(f"FAIL label: class {index} shows {label!r}, expected {text!r}")
+    return passed
+
+
 async def find_board(device_name, timeout=30.0):
     """Return the first advertised device named `device_name`, or None."""
     deadline = time.monotonic() + timeout
@@ -230,13 +348,41 @@ async def command_and_stay_alive(link, value, label):
     return passed
 
 
+async def check_state_report(link):
+    """Ask for the state report: an edge learning model has at least one class."""
+    report = await request_state(link)
+    passed = report is not None and report["count"] > 0
+    print(f"{'PASS' if passed else 'FAIL'} state report: {report}")
+    return passed
+
+
+async def check_labels(link):
+    """Store a label and read it back, have bad ones refused, then restore it."""
+    print("::group::labels")
+    passed = (
+        await set_label(link, 0, "Hey Tag", "OK")
+        and await expect_label(link, 0, "Hey Tag")
+        and await set_label(link, 0, "a,b", "ERR:CHARS")
+        and await set_label(link, 0, " lead", "ERR:CHARS")
+        and await set_label(link, 0, "x" * 17, "ERR:LEN")
+        and await set_label(link, 99, "x", "ERR:INDEX")
+        and await set_label(link, 0, "", "OK")
+        and await expect_label(link, 0, None)
+    )
+    print(("PASS" if passed else "FAIL") + " labels")
+    print("::endgroup::")
+    return passed
+
+
 async def check_toggle_while_stopped(link):
     """Stop the application and toggle: edge learning starts from the stopped state."""
     await link.send_nus_command(CMD_DEPLOY_STOP)
     if not await link.expect_command_ack(CMD_DEPLOY_STOP):
         print("FAIL: CMD_DEPLOY_STOP was not acknowledged")
         return False
-    return await command_and_stay_alive(link, EDGE_TOGGLE, "toggle while stopped")
+    if not await command_and_stay_alive(link, EDGE_TOGGLE, "toggle while stopped"):
+        return False
+    return await expect_state(link, "toggle while stopped", inference=0, edge=1)
 
 
 async def check_toggle_cycles(link, cycles):
@@ -247,6 +393,8 @@ async def check_toggle_cycles(link, cycles):
     await link.send_nus_command(CMD_DEPLOY_START)
     if not await link.expect_command_ack(CMD_DEPLOY_START):
         print("FAIL: CMD_DEPLOY_START was not acknowledged")
+        return False
+    if not await expect_state(link, "start ends edge learning", inference=1, edge=0):
         return False
     for cycle in range(1, cycles + 1):
         on_label = f"cycle {cycle}: toggle on"
@@ -296,6 +444,7 @@ async def check_learning_session(link):
         print("::endgroup::")
         return False
     passed = await stays_alive(link, "session: in learning mode")
+    passed = passed and await expect_state(link, "session: learning", edge=2)
     print(("PASS" if passed else "FAIL") + " session: start learning")
     print("::endgroup::")
     if not passed:
@@ -308,7 +457,7 @@ async def check_learning_session(link):
     for value, label in leave:
         if not await command_and_stay_alive(link, value, label):
             return False
-    return True
+    return await expect_state(link, "session: inference resumed", inference=1, edge=0)
 
 
 async def run(args):
@@ -321,6 +470,8 @@ async def run(args):
     results = {}
     try:
         await link.connect()
+        results["state report"] = await check_state_report(link)
+        results["labels"] = await check_labels(link)
         results["toggle while stopped"] = await check_toggle_while_stopped(link)
         results["toggle cycles"] = await check_toggle_cycles(link, args.cycles)
         results["toggle burst"] = await check_toggle_burst(link, args.burst)
