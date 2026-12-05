@@ -34,7 +34,7 @@ uint32_t akida_get_config_clock_counter();
  *
  * @return error code in case of failure else SUCCESS
  */
-int akida_program(uint8_t *programm, int len, bool learn_en);
+int akida_program(uint8_t* programm, int len, bool learn_en);
 
 /**
  * Program the model into the mesh network.
@@ -44,7 +44,7 @@ int akida_program(uint8_t *programm, int len, bool learn_en);
  *
  * @return error code in case of failure else SUCCESS
  */
-int akida_program_only(uint8_t *programm, int len);
+int akida_program_only(uint8_t* programm, int len);
 
 /**
  * Program the model into the mesh network, if it is already available in device
@@ -59,8 +59,8 @@ int akida_program_only(uint8_t *programm, int len);
  * @return error code in case of failure else SUCCESS
  */
 
-int akida_program_flash(uint8_t *program_info, int len, uint32_t flash_address,
-                        uint8_t *is_el_model);
+int akida_program_flash(uint8_t* program_info, int len, uint32_t flash_address,
+                        uint8_t* is_el_model);
 
 /**
  * Set input batch size.
@@ -85,8 +85,7 @@ int akida_batch_size(int size, bool allocate_inputs);
  *
  * @return SUCCESS if expected output size matches else error code
  */
-int akida_forward(uint8_t *input, uint32_t *input_dims, uint8_t *output,
-                  int output_size);
+int akida_forward(uint8_t* input, uint32_t* input_dims, uint8_t* output, int output_size);
 
 /**
  * Execute an inference on input data using the predict (dequantizing) path.
@@ -99,8 +98,7 @@ int akida_forward(uint8_t *input, uint32_t *input_dims, uint8_t *output,
  *
  * @return SUCCESS if output size matches, else error code
  */
-int akida_predict(uint8_t *input, uint32_t *input_dims, float *output,
-                  int output_size_bytes);
+int akida_predict(uint8_t* input, uint32_t* input_dims, float* output, int output_size_bytes);
 
 /**
  * Learn input
@@ -110,7 +108,7 @@ int akida_predict(uint8_t *input, uint32_t *input_dims, float *output,
  * @param input_label the class where the input should belong
  *
  */
-void akida_fit(uint8_t *input, uint32_t *input_dims, int32_t *input_label);
+void akida_fit(uint8_t* input, uint32_t* input_dims, int32_t* input_label);
 
 /**
  * Enqueues input to akida
@@ -122,7 +120,7 @@ void akida_fit(uint8_t *input, uint32_t *input_dims, int32_t *input_label);
  *
  * @return SUCCESS if no error occurred else -EAGAIN for application to retry
  */
-int akida_enqueue(uint8_t *input, uint32_t *input_dims, int32_t *input_label);
+int akida_enqueue(uint8_t* input, uint32_t* input_dims, int32_t* input_label);
 
 /**
  * Function to fetch output from akida
@@ -134,7 +132,7 @@ int akida_enqueue(uint8_t *input, uint32_t *input_dims, int32_t *input_label);
  * @return SUCCESS if no error occurred else -EAGAIN for the application to
  * retry
  */
-int akida_fetch(uint8_t *output, int output_size, bool dequantize);
+int akida_fetch(uint8_t* output, int output_size, bool dequantize);
 
 /**
  * Toggle learn mode.
@@ -156,7 +154,7 @@ int akida_learn_mode(bool enable);
  * @return learned weights memory size in bytes or EFAILURE if passed buffer is
  * not large enough
  */
-int akida_save_learn_weights(uint32_t *weights_ptr, uint32_t size);
+int akida_save_learn_weights(uint32_t* weights_ptr, uint32_t size);
 
 /**
  *
@@ -170,7 +168,7 @@ int akida_save_learn_weights(uint32_t *weights_ptr, uint32_t size);
  * @return learned weights memory size in bytes or EFAILURE if passed buffer is
  * not large enough
  */
-int akida_update_learn_weights(const uint32_t *weights_ptr, uint32_t size);
+int akida_update_learn_weights(const uint32_t* weights_ptr, uint32_t size);
 
 /**
  * This function returns the size of the learned weights memory. To ensure safer
@@ -182,6 +180,6 @@ int akida_update_learn_weights(const uint32_t *weights_ptr, uint32_t size);
  */
 uint32_t akida_learn_mem_size(void);
 
-int32_t get_inferred_class(int32_t *result, int num_classes, int num_neurons);
+int32_t get_inferred_class(int32_t* result, int num_classes, int num_neurons);
 
-#endif //__AKIDA_H__
+#endif  //__AKIDA_H__
