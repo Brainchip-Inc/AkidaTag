@@ -671,6 +671,7 @@ static uint8_t start_transfer(uint8_t type, uint32_t total_length) {
             LOG_ERR("INFO length %u exceeds %u\n", total_length, MAX_MODEL_INFO_SIZE);
             return STATUS_ERR_PARAM;
         }
+        file_transfer_prepare_model();
     } else {
         uint8_t result = validate_data_start(total_length);
         if (result != STATUS_OK) {

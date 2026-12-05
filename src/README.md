@@ -1244,9 +1244,9 @@ starting one stops the other and reprograms the AKD1500 from the started one's s
 
 - **Model and slot.** Upload a model named `fall` (see the `fall.yaml` config above). It is stored
   in its own slot, with program data at `0x201000`, so the keyword model stays stored. The model
-  takes a `200 x 8 x 1` window and returns two classes, `no_fall` and `fall`. Installing it
-  stops whatever runs and leaves nothing running; the board still programs the keyword model at
-  boot.
+  takes a `200 x 8 x 1` window and returns two classes, `no_fall` and `fall`. Uploading any
+  model stops whatever runs when the transfer starts, and nothing runs after a fall install; the
+  board still programs the keyword model at boot.
 - **IMU.** `imu.c` configures the ISM330 at 208 Hz, ±8 g and ±1000 dps, polls it every 5 ms and
   resamples the samples onto an exact 5 ms grid with a cubic spline. Each sample becomes eight
   features, the three acceleration axes in g, the three angular rates in dps, and the magnitude

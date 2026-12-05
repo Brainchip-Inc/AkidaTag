@@ -165,6 +165,10 @@ computed, and the transfer will be rejected with `ERR_INTEGRITY`.
 
 **Step 2. INFO transfer.** `START(INFO, n)` where `n` is the size of the
 `*_program_info.bin` file, then the bytes, then `DONE`. See §8.1 for what is stored.
+An accepted `START(INFO)` first stops whatever use case runs and waits for inferences
+in flight: the transfer reuses the buffer that holds the running model's program info,
+and the AKD1500's flash. Nothing runs again until the install, or until the phone starts
+a use case.
 
 **Step 3.** The host writes `aa06` again, now with the CRC32 of the whole
 `*_program_data.bin` file (§7.1).
@@ -172,13 +176,12 @@ computed, and the transfer will be rejected with `ERR_INTEGRITY`.
 **Step 4. DATA transfer.** `START(DATA, n)` where `n` is the size of
 `*_program_data.bin`, then the bytes in blocks, then `DONE`.
 
-**Step 5. Installation.** After sending `DONE` for the DATA transfer, the device stops
-whatever use case runs, waits for an inference already under way, programs the AKD1500
-with the new model and runs a test inference, then sends one further notification:
-`READY` if the model loaded and inferred, `ERR_PROGRAM` if it did not. This takes a few
-seconds. After a `kws` install keyword spotting runs if it was running before, or if this
-is the first keyword model since boot; after a `fall` install nothing runs until the
-phone starts a use case.
+**Step 5. Installation.** After sending `DONE` for the DATA transfer, the device
+programs the AKD1500 with the new model and runs a test inference, then sends one
+further notification: `READY` if the model loaded and inferred, `ERR_PROGRAM` if it did
+not. This takes a few seconds. After a `kws` install keyword spotting runs if it was
+running when the transfer started, or if this is the first keyword model since boot;
+after a `fall` install nothing runs until the phone starts a use case.
 
 `DONE` and `READY` mean different things and the app must not conflate them. `DONE` is
 "the file arrived and is safely stored"; `READY` is "the model is running on this
@@ -492,8 +495,9 @@ the user do next.
 ### 9.1 The integrity check fails
 
 **INFO.** Nothing is written. The previously stored header and info files are still
-there, intact, describing the model the board already had. The board keeps running
-that model. The host may START again immediately.
+there, intact, describing the model the board already had. The use case that
+`START(INFO)` stopped stays stopped until the phone starts it again. The host may START
+again immediately.
 
 **DATA.** The flash holds a mixture: the blocks that arrived, and whatever was in the
 remaining sectors before. The data record `/ext/<name>_model_data_hdr` has already been

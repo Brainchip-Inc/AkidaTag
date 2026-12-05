@@ -1062,8 +1062,9 @@ static void end_edge_learning_for_install(void) {
     k_work_cancel_sync(&akd_learn_fetch_work, &sync);
 }
 
-extern "C" void kws_app_release(void) {
+extern "C" bool kws_app_release(void) {
     end_edge_learning_for_install();
+    bool was_running = kws_app_running;
     kws_app_stop();
 
     /* Wait for an inference the audio thread is running, and refuse the next. */
@@ -1076,6 +1077,7 @@ extern "C" void kws_app_release(void) {
     /* Its completion thread would hand another model's results to keyword
      * post-processing. */
     akida_init(DEFAULT_API_SELECTION_SYNC);
+    return was_running;
 }
 
 extern "C" int kws_app_set_inference(bool run) {
@@ -2463,12 +2465,8 @@ static int run_test_inference(void) {
     return 0;
 }
 
-extern "C" int kws_app_install(void) {
+extern "C" int kws_app_install(bool start_after) {
     AkdWakeScope akd_wake;
-    end_edge_learning_for_install();
-    bool was_running = kws_app_running;
-    kws_app_release();
-
     int rc = program_kws_model();
     if (rc == 0) {
         rc = run_test_inference();
@@ -2477,7 +2475,7 @@ extern "C" int kws_app_install(void) {
         return rc;
     }
     start_kws_model();
-    if (was_running) {
+    if (start_after) {
         kws_app_start();
     }
     return 0;
@@ -2494,7 +2492,7 @@ static int cmd_infer(const struct shell* shell, size_t argc, char** argv) {
         LOG_ERR("Illegal model inference request");
         return -EINVAL;
     }
-    return kws_app_install();
+    return kws_app_install(kws_app_release());
 }
 
 #ifdef CONFIG_AKIDATAG_BOARD

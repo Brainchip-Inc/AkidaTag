@@ -219,6 +219,17 @@ int file_transfer_check_model_name(int app_idx, const char* model_name);
 bool file_transfer_slot_has_model(int slot, model_meta_t* meta_out);
 
 /**
+ * @brief Stop every use case before a model transfer. Provided by the
+ *        application.
+ *
+ * Called at START of an INFO transfer, on the Bluetooth receive thread, before
+ * any byte is staged. The transfer reuses model_transfer_buffer, which holds the
+ * running model's program info, and the AKD1500's flash, so nothing may run
+ * inference until the model is installed or a use case is started again.
+ */
+void file_transfer_prepare_model(void);
+
+/**
  * @brief Install the model just stored in a slot. Provided by the application.
  *
  * Called after a DATA transfer is stored, on the Bluetooth receive thread. It

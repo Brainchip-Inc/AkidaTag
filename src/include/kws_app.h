@@ -43,15 +43,18 @@ bool kws_app_is_running(void);
 
 /* Stop keyword spotting and give up the AKD1500 so another use case can
  * program its own model: ends edge learning, keeping what was learned, stops
- * the pipeline and removes the asynchronous completion thread and interrupt.
- * The next kws_app_start() programs the keyword model again. */
-void kws_app_release(void);
+ * the pipeline, waits for inferences in flight and removes the asynchronous
+ * completion thread and interrupt. The next kws_app_start() programs the
+ * keyword model again. Returns true when the pipeline was running, after edge
+ * learning ended. */
+bool kws_app_release(void);
 
 /* Install the keyword model just stored over BLE: program it, run one test
- * inference on the compiled sample, and resume inference if it was running.
- * Returns 0, -ENOENT when no model is stored, or -EIO when it cannot be
- * programmed or the test inference fails. */
-int kws_app_install(void);
+ * inference on the compiled sample, and start the pipeline when start_after is
+ * true or this is the first keyword model since boot. The caller has called
+ * kws_app_release(). Returns 0, -ENOENT when no model is stored, or -EIO when
+ * it cannot be programmed or the test inference fails. */
+int kws_app_install(bool start_after);
 
 /* Start or stop keyword inference for the phone's deploy commands. While edge
  * learning is on, either one ends it first, keeping what was learned, then

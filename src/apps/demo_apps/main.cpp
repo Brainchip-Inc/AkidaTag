@@ -380,14 +380,23 @@ int main(void) {
     return 0;
 }
 
+/* Whether keyword spotting ran when the current model transfer began. */
+static bool kws_ran_before_transfer;
+
+extern "C" void file_transfer_prepare_model(void) {
+    fall_app_stop();
+    kws_ran_before_transfer = kws_app_release();
+}
+
 /* Only one use case holds the AKD1500 at a time, so installing either model
- * first stops both and waits for their inferences to finish. */
+ * first stops both again, in case the phone started one during the transfer. */
 extern "C" int file_transfer_install_model(int slot) {
     if (slot == MODEL_SLOT_FALL) {
         return fall_app_install();
     }
     fall_app_stop();
-    return kws_app_install();
+    bool kws_ran = kws_app_release();
+    return kws_app_install(kws_ran || kws_ran_before_transfer);
 }
 
 void cli_worker_proc_thread(void* a, void* b, void* c) {

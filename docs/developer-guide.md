@@ -345,7 +345,8 @@ on with no model loaded, and fall detection and model uploads still work.
 The AKD1500 holds one model at a time. Each use case has its own storage slot, and
 `model_slot_program()` in `src/core/common/model_slot.cpp` validates a slot and programs the
 AKD1500 from it under one lock. Starting a use case reprograms the AKD1500 when it holds the
-other one's model, and installing a model stops both use cases first.
+other one's model, and a model transfer stops both use cases when it starts, because it reuses
+the buffer holding the running model's program info and the AKD1500's flash.
 
 The application is a set of threads around that:
 
