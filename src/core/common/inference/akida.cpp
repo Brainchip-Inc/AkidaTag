@@ -7,10 +7,17 @@
 #include "akida/tensor.h"
 #include "error.h"
 #include "io_objects.h"
+extern "C" {
+#include "ble_services/file_transfer.h"
+}
 LOG_MODULE_REGISTER(akida, LOG_LEVEL_DBG);
 
 uint8_t* current_program;
 static akida::ProgramInfo program_info = akida::ProgramInfo();
+/* The engine keeps reading the program description it was programmed with for
+ * as long as that program runs, so it lives here rather than in a buffer the
+ * next model transfer reuses. */
+alignas(8) static uint8_t installed_program_info[MAX_MODEL_INFO_SIZE];
 #define FLASH_BASE_ADDRESS 0x80000000
 
 void akida_toggle_clock_counter(bool enable) {
@@ -58,9 +65,18 @@ int akida_program_only(uint8_t* buffer, int size) {
 
 int akida_program_flash(uint8_t* program_info, int len, uint32_t flash_address,
                         uint8_t* is_el_model) {
-    current_program = program_info;
-    auto info =
-        akd_device.program_external_data(program_info, len, flash_address + FLASH_BASE_ADDRESS);
+    if (len <= 0 || (size_t)len > sizeof(installed_program_info)) {
+        LOG_ERR("Program info of %d bytes does not fit %u", len,
+                (unsigned)sizeof(installed_program_info));
+        return -EFAILURE;
+    }
+    /* Unprogramming reads the running program's description, so it must happen
+     * before the new one is copied over it. */
+    akd_device.unprogram();
+    memcpy(installed_program_info, program_info, len);
+    current_program = installed_program_info;
+    auto info = akd_device.program_external_data(installed_program_info, len,
+                                                 flash_address + FLASH_BASE_ADDRESS);
     if (info.is_valid()) {
         auto inputsz = info.input_dims();
         LOG_INF("input size: (%d, %d, %d)", inputsz[0], inputsz[1], inputsz[2]);
