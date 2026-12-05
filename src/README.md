@@ -444,7 +444,7 @@ MOBILE APP  ◄────────►   BLE STACK   ◄──────�
      │  └──────────────────────┘ │                           │   fallback:    every-30th-sample
      │  ┌─ decimation fallback ┐ │                           │                = 70 B / 60 ms
      │  │ n_samples = 32       │ │                           │   auto-fallback when MTU < 140 B or
-     │  │  70 B, ~9.3 kbps     │ │                           │   >5 retries in last 50 frames;
+     │  │  70 B, ~9.3 kbps     │ │                           │   >5 skipped in last 50 frames;
      │  └──────────────────────┘ │                           │   recovers after 100 clean frames.
      │                           │                           │
      ├───Send Command────────────┼────────────────────────────►│
