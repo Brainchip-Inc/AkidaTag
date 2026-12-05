@@ -308,15 +308,18 @@ void get_akida_device_id(const struct shell* sh) {
  *
  * This function writes a test pattern to the AKD1500 SRAM and reads it back
  * to verify data integrity. The comparison is done to detect any mismatch
- * between written and read data. Currently, the test is limited to a single
- * 128-byte block. To test the full 1 MB SRAM, update the loop condition
- * to iterate across the entire memory range.
+ * between written and read data. Each block's original contents are written
+ * back afterwards, because this SRAM is the Akida engine's scratch memory and
+ * holds the programmed model once boot is done. Currently, the test is limited
+ * to a single 128-byte block. To test the full 1 MB SRAM, update the loop
+ * condition to iterate across the entire memory range.
  */
 void akida_sram_test(void) {
     static uint8_t msg[SRAM_128_BYTES_LEN] =
         "Hello world!!! This is a test for writing and reading 128 bytes of data "
         "to and from 1MB of RAM within Brainchip's AKD1500 chip";
     uint8_t sram_read_data[SRAM_128_BYTES_LEN] = "kkkkkkkkk";
+    uint8_t original_data[SRAM_128_BYTES_LEN];
     uint32_t fail_cnt = 0;
 
     // Write and read 1 MB RAM in Akida in 128-byte chunks (Currently it is tested
@@ -325,6 +328,8 @@ void akida_sram_test(void) {
 
     for (uint32_t offset = 0; offset < 1; offset += SRAM_128_BYTES_LEN) {
         uint32_t addr = ONE_MB_SRAM_ADDR + offset;
+
+        akd1500.read(addr, original_data, SRAM_128_BYTES_LEN);
 
         // Write
         akd1500.write(addr, msg, SRAM_128_BYTES_LEN);
@@ -339,6 +344,7 @@ void akida_sram_test(void) {
                 LOG_INF("%c", sram_read_data[i]);
             }
         }
+        akd1500.write(addr, original_data, SRAM_128_BYTES_LEN);
         // Clear the read data
         memset(sram_read_data, 0, SRAM_128_BYTES_LEN);
     }
