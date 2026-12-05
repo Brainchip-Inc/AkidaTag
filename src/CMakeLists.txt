@@ -57,6 +57,7 @@ target_sources(app PRIVATE
 	core/interface/ble_services/ble_initialization.c
     core/interface/ble_services/battery_service.c
     core/interface/ble_services/edge_learning.c
+    core/interface/ble_services/kws_state_service.c
 	core/interface/audio/pdm_mic.c
     core/interface/led/led_init.c
 	core/common/audio/mfcc.c

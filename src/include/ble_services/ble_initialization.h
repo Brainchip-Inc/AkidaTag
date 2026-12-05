@@ -53,7 +53,8 @@ typedef enum {
     CMD_STREAM_STOP = 11,
     CMD_STREAM_WAVE = 12,
     CMD_CURRENT_START = 13,
-    CMD_CURRENT_STOP = 14
+    CMD_CURRENT_STOP = 14,
+    CMD_KWS_STATE = 15
 } command_type_t;
 
 /* Structure representing a parsed command frame received from the host.

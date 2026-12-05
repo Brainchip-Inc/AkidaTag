@@ -2,6 +2,7 @@
 #define KWS_APP_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -49,6 +50,25 @@ int kws_app_set_inference(bool run);
  * is when edge learning commands are accepted. False when no model is
  * programmed. */
 bool kws_app_edge_learning_supported(void);
+
+/* Edge learning mode, as the state report gives it. */
+typedef enum {
+    KWS_EDGE_OFF = 0,       /* edge learning off */
+    KWS_EDGE_SELECTING = 1, /* on, choosing the class to learn */
+    KWS_EDGE_LEARNING = 2,  /* learning the selected class */
+} kws_edge_mode_t;
+
+/* Keyword spotting state, as the phone mirrors it. */
+typedef struct {
+    bool inference_running;    /* keyword inference runs; never during edge learning */
+    kws_edge_mode_t edge_mode; /* edge learning mode */
+    uint8_t selected_class;    /* class the next learning session trains, 0 without classes */
+    uint8_t class_count;       /* edge learning classes, 0 when the model cannot learn */
+    uint32_t learned_classes;  /* bit i set when class i holds learned data */
+} kws_app_state_t;
+
+/* Fill state with the current keyword spotting state. Safe from any thread. */
+void kws_app_get_state(kws_app_state_t* state);
 
 #ifdef __cplusplus
 }

@@ -24,6 +24,7 @@ extern "C" {
 #include "ble_services/ble_initialization.h"
 #include "ble_services/edge_learning.h"
 #include "ble_services/file_transfer.h"
+#include "ble_services/kws_state_service.h"
 #include "error.h"
 #include "kws_app.h"
 #include "kws_config.h"
@@ -437,6 +438,10 @@ static void kws_set_edge_state(uint32_t next) {
     }
     k_mutex_unlock(&akd_wake_owner_lock);
 
+    if (prev != next) {
+        kws_state_report();
+    }
+
     if (left_learning) {
         /* The session is over, so no queued learning work may still run: without
          * this, kws_app_stop() left learn_speech_end_work armed and it went on
@@ -511,6 +516,9 @@ typedef struct _saved_learn_weights {
  */
 
 static saved_learn_weights* saved_learn_weights_ptr = NULL;
+/** Held while the learned weights buffers are replaced, so a state report
+ *  never reads a freed one */
+static K_MUTEX_DEFINE(learned_weights_lock);
 
 static int32_t save_weights_from_mesh(uint8_t* lbl_wts_ptr, uint32_t size);
 
@@ -807,6 +815,23 @@ extern "C" bool kws_app_is_running(void) {
 extern "C" bool kws_app_edge_learning_supported(void) {
     return is_el_model != 0;
 }
+
+extern "C" void kws_app_get_state(kws_app_state_t* state) {
+    const uint32_t edge_state = cur_kws_edge_state;
+    state->inference_running = (edge_state == STATE_INFERENCE);
+    state->edge_mode = (edge_state == STATE_LEARN_SELECT) ? KWS_EDGE_SELECTING
+                       : (edge_state == STATE_LEARNING)   ? KWS_EDGE_LEARNING
+                                                          : KWS_EDGE_OFF;
+
+    k_mutex_lock(&learned_weights_lock, K_FOREVER);
+    const bool can_learn = is_el_model && saved_learn_weights_ptr;
+    state->class_count = can_learn ? g_num_edge_learn_classes : 0;
+    state->selected_class = can_learn ? edge_selected_class : 0;
+    state->learned_classes =
+        can_learn ? saved_learn_weights_ptr->learn_weights_data.label_learnt_val : 0;
+    k_mutex_unlock(&learned_weights_lock);
+}
+
 /**
  * @brief Initialize the learn weights memory
  *
@@ -1077,6 +1102,7 @@ static int setup_edge_learning(void) {
 
     LOG_INF("mesh_learn_weights_size = %" PRIu32, mesh_learn_weights_size);
 
+    k_mutex_lock(&learned_weights_lock, K_FOREVER);
     // Free any prior allocation to avoid memory leak on re-init
     if (saved_learn_weights_ptr) {
         delete[] reinterpret_cast<uint8_t*>(saved_learn_weights_ptr);
@@ -1091,9 +1117,10 @@ static int setup_edge_learning(void) {
     // allocating memory for structure (this will hold crc, size etc ) + learn
     // weights data together to place them in contiguous locations
     saved_learn_weights_ptr = reinterpret_cast<saved_learn_weights*>(
-        new uint8_t[sizeof(saved_learn_weights) + mesh_learn_weights_size]);
+        new uint8_t[sizeof(saved_learn_weights) + mesh_learn_weights_size]());
 
     base_labels_wts_ptr = new uint8_t[mesh_learn_weights_size];
+    k_mutex_unlock(&learned_weights_lock);
 
     if ((saved_learn_weights_ptr == NULL) || (base_labels_wts_ptr == NULL)) {
         LOG_ERR(
@@ -1118,6 +1145,7 @@ static void initiate_kws_inference(uint8_t is_el_model_l) {
     if (is_el_model_l && setup_edge_learning() != SUCCESS) {
         is_el_model = 0;
     }
+    kws_state_report();
     if (is_kws_inference_started) {
         return;
     }
@@ -2707,6 +2735,7 @@ void edge_learning_cmd_process(uint8_t value) {
         return;
     }
     kws_edge_state[cur_kws_edge_state].on_user_input(value);
+    kws_state_report();
 }
 
 /**

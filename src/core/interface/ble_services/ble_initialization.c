@@ -2,6 +2,7 @@
 #include "ble_services/ble_initialization.h"
 #include "ble_services/battery_service.h"
 #include "ble_services/ble_frame.h"
+#include "ble_services/kws_state_service.h"
 
 #include "kws_app.h"
 #include "kws_config.h"
@@ -970,6 +971,10 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
             current_stream_flag = FLAG_DISABLE;
             send_ack(ACK_DONE, CMD_CURRENT_STOP);
             break;
+        case CMD_KWS_STATE:
+            LOG_INF("KWS STATE command received\n");
+            kws_state_handle_command(frame.payload);
+            break;
         case CMD_RESET:
             LOG_INF("RESET command received\n");
             send_ack(ACK_DONE, CMD_RESET);
@@ -1304,6 +1309,7 @@ int ble_init(void)
         return -1;
     }
     LOG_INF("NUS initialized\n");
+    kws_state_service_init();
     if (IS_ENABLED(CONFIG_SETTINGS)) {
         settings_load_subtree("bt");
         settings_load_subtree("boot");
