@@ -73,7 +73,8 @@ typedef enum {
  * another that runs.
  */
 typedef enum {
-    LED_INFERENCE_KWS = BIT(0), /**< Keyword spotting */
+    LED_INFERENCE_KWS = BIT(0),  /**< Keyword spotting */
+    LED_INFERENCE_FALL = BIT(1), /**< Fall detection */
 } led_inference_t;
 
 /**
