@@ -249,6 +249,24 @@ void check_reset_reason(void) {
 
     /* Do not clear here — init_boot_count() reads and clears later */
 }
+#ifdef CONFIG_AKIDATAG_BOARD
+/**
+ * @brief Log the hardware revision the image was built for and the SoC device ID.
+ *
+ * The device ID is the one the phone app shows as Device ID once connected, so a
+ * console can be matched to the board the app is connected to.
+ */
+static void log_board_identity(void) {
+    uint8_t id[8];
+    char id_hex[2 * sizeof(id) + 1] = "unknown";
+    ssize_t length = hwinfo_get_device_id(id, sizeof(id));
+
+    if (length == (ssize_t)sizeof(id)) {
+        bin2hex(id, sizeof(id), id_hex, sizeof(id_hex));
+    }
+    LOG_INF("AkidaTag hardware revision %s, device ID %s", CONFIG_BOARD_REVISION, id_hex);
+}
+#endif
 /**
  * @brief Create and start the LED indication thread.
  *
@@ -281,6 +299,9 @@ int main(void) {
     /* LOG_INF("App Core Version: %s", CONFIG_MCUBOOT_IMGTOOL_SIGN_VERSION); */
     /* Image IDs defined by MCUboot */
     print_image_version(FLASH_AREA_ID(image_0), "App Core");
+#ifdef CONFIG_AKIDATAG_BOARD
+    log_board_identity();
+#endif
 
     /*print_image_version(FLASH_AREA_ID(image_1), "Net Core");*/
 #if IS_ENABLED(CONFIG_WDT_ENABLE)
