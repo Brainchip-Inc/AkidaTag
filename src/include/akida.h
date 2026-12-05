@@ -47,18 +47,16 @@ int akida_program(uint8_t* programm, int len, bool learn_en);
 int akida_program_only(uint8_t* programm, int len);
 
 /**
- * Program the model into the mesh network, if it is already available in device
- * accessible memory.
+ * Program a model whose program data is already stored in the AKD1500 flash.
  *
- * @param program_info instance of the ProgramInfo, which is available in Mesh's
- * memory
- * @param len length of the program data
- * @param flash_address address of the program data
- * @param is_el_model is model edge learn capable
+ * @param program_info program description (the ProgramInfo bytes) held in
+ * the MCU's memory
+ * @param len length of the program description in bytes
+ * @param flash_address offset of the program data within the AKD1500 flash
+ * @param is_el_model set to 1 if the model supports edge learning, else 0
  *
- * @return error code in case of failure else SUCCESS
+ * @return SUCCESS, or -EFAILURE if the engine rejects the program
  */
-
 int akida_program_flash(uint8_t* program_info, int len, uint32_t flash_address,
                         uint8_t* is_el_model);
 
