@@ -28,7 +28,6 @@
 #define ISM_WHOAMI_EXPECTED 0x6B
 
 #define SAMPLE_DELAY_MS 50
-#define CAL_SAMPLES 500
 
 /* FIFO Configuration - OPTIMIZED */
 #define FIFO_WATERMARK 8  // Very low for fastest interrupts!

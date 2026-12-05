@@ -39,10 +39,6 @@ struct imu_sample {
 static float acc_sens;
 static float gyr_sens;
 
-/* ================= OFFSETS ================= */
-
-static float acc_offset[SEN_DATA_COUNT];
-static float gyro_offset[SEN_DATA_COUNT];
 #if CONFIG_IMU_USE_INTERRUPT
 static float acc_filt[SEN_DATA_COUNT];
 static float gyro_filt[SEN_DATA_COUNT];
@@ -489,41 +485,6 @@ static void imu_read_raw(struct ism330_data* d) {
     d->gyro[2] = (int16_t)(raw[5] << 8 | raw[4]);
 }
 
-/**
- * @brief Perform IMU calibration
- *
- * Collects multiple samples while the device is stationary
- * to calculate accelerometer and gyroscope offsets.
- * Gravity is compensated on the Z-axis of the accelerometer.
- */
-static void imu_calibrate(void) {
-    struct ism330_data d;
-    int32_t acc_sum[SEN_DATA_COUNT] = {0};
-    int32_t gyr_sum[SEN_DATA_COUNT] = {0};
-
-    LOG_INF("Calibrating... keep device still");
-
-    for (int i = 0; i < CAL_SAMPLES; i++) {
-        imu_read_raw(&d);
-
-        for (int j = 0; j < 3; j++) {
-            acc_sum[j] += d.accel[j];
-            gyr_sum[j] += d.gyro[j];
-        }
-        k_msleep(SAMPLE_DELAY_MS);
-    }
-
-    acc_offset[0] = acc_sum[0] / CAL_SAMPLES;
-    acc_offset[1] = acc_sum[1] / CAL_SAMPLES;
-    acc_offset[2] = (acc_sum[2] / CAL_SAMPLES) - (int32_t)acc_sens;
-
-    gyro_offset[0] = gyr_sum[0] / CAL_SAMPLES;
-    gyro_offset[1] = gyr_sum[1] / CAL_SAMPLES;
-    gyro_offset[2] = gyr_sum[2] / CAL_SAMPLES;
-
-    LOG_INF("Calibration complete");
-}
-
 static bool imu_validate_config(void) {
     /* ODR range check */
     if (imu_acc_odr < IMU_ODR_MIN || imu_acc_odr > IMU_ODR_MAX)
@@ -724,16 +685,6 @@ void imu_data_thread(void* a, void* b, void* c) {
         struct ism330_data data = {0};
         if (atomic_get(&is_imu_start)) {
             imu_read_raw(&data);
-
-            float ax = (data.accel[0] * acc_sens) / MG_PER_G;
-            float ay = (data.accel[1] * acc_sens) / MG_PER_G;
-            float az = (data.accel[2] * acc_sens) / MG_PER_G;
-
-            float gx = (data.gyro[0] * gyr_sens) / MDPS_PER_DPS;
-            float gy = (data.gyro[1] * gyr_sens) / MDPS_PER_DPS;
-            float gz = (data.gyro[2] * gyr_sens) / MDPS_PER_DPS;
-
-            // LOG_INF("%f,%f,%f,%f,%f,%f", ax, ay, az, gx, gy, gz);
         }
 
         k_msleep(SAMPLE_DELAY_MS);
