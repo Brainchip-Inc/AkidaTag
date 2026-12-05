@@ -91,10 +91,15 @@ static int store_labels(void) {
     return rc;
 }
 
-/** Delete the stored labels. Called with labels_lock held. */
+/** Delete the stored labels, if there are any. Called with labels_lock held. */
 static void delete_stored_labels(void) {
+    struct fs_dirent entry;
+    /* fs_unlink() logs an error for a missing file, the usual case here. */
+    if (fs_stat(LABELS_FILE_NAME, &entry) != 0) {
+        return;
+    }
     int rc = fs_unlink(LABELS_FILE_NAME);
-    if (rc != 0 && rc != -ENOENT) {
+    if (rc != 0) {
         LOG_ERR("could not delete %s (err %d)", LABELS_FILE_NAME, rc);
     }
 }
