@@ -91,9 +91,8 @@ static void reset_kws_spectrogram(void);
 /** No operation mode */
 #define STATE_STOPPED (3)
 
-/** Indexes of novel classes ranges from 12-14 */
-#define KWS_EDGE_NOVEL_CLASS_BASE_ID 12
-#define KWS_EDGE_MAX_NOVEL_CLASS_ID 14
+/** Most edge learning classes a model may have: one bit each in label_learnt_val */
+#define KWS_EDGE_MAX_CLASSES 32
 
 /** long button pressed event */
 #define LONG_PRESS_EVENT 0
@@ -129,8 +128,10 @@ static uint64_t last_trigger_time_ms = 0ULL;
 int verbose_on = 0;
 /** Current state of the application */
 static uint32_t cur_kws_edge_state = STATE_STOPPED;
-/** Current novel class id, selected for learning*/
-static uint32_t cur_kws_edge_novel_class = KWS_EDGE_NOVEL_CLASS_BASE_ID;
+/** Class id of the first edge learning class; they are the model's last classes */
+static uint32_t edge_first_class = 0;
+/** Edge learning class selected for learning, counted from edge_first_class */
+static uint32_t edge_selected_class = 0;
 
 static bool is_kws_inference_started = false;
 
@@ -866,7 +867,7 @@ static void switch_learning_delayed(struct k_work* work) {
         LOG_INF(
             "learn: structured learning for class %d (%d inputs/utterance, %d "
             "utterances)",
-            cur_kws_edge_novel_class, learn_state.augmentations_per_utterance,
+            edge_first_class + edge_selected_class, learn_state.augmentations_per_utterance,
             LEARN_NUM_UTTERANCES);
         LOG_INF("learn: say keyword 1/%d", LEARN_NUM_UTTERANCES);
     }
@@ -1014,10 +1015,20 @@ static void read_learn_weights_from_flash(void) {
     }
 }
 
-/* Size the learned weights buffers for the edge learning model just programmed
- * and apply the weights learned earlier, if flash holds any. Returns SUCCESS,
- * or -EFAILURE when the buffers cannot be allocated. */
+/* Take the edge learning classes from the model just programmed, size the
+ * learned weights buffers for it and apply the weights learned earlier, if
+ * flash holds any. Returns SUCCESS, or -EFAILURE when the model's class count
+ * is unusable or the buffers cannot be allocated. */
 static int setup_edge_learning(void) {
+    if (g_num_edge_learn_classes == 0 || g_num_edge_learn_classes > KWS_EDGE_MAX_CLASSES ||
+        g_num_edge_learn_classes > g_num_classes) {
+        LOG_ERR("edge learning needs 1 to %d of the model's %u classes, not %u",
+                KWS_EDGE_MAX_CLASSES, g_num_classes, g_num_edge_learn_classes);
+        return -EFAILURE;
+    }
+    edge_first_class = g_num_classes - g_num_edge_learn_classes;
+    edge_selected_class = 0;
+
     mesh_learn_weights_size = akida_learn_mem_size();
 
     LOG_INF("mesh_learn_weights_size = %" PRIu32, mesh_learn_weights_size);
@@ -1056,13 +1067,14 @@ static int setup_edge_learning(void) {
 /* Prepare the model just programmed and, the first time a model is programmed,
  * start the inference pipeline. Runs on every model install, at boot and over
  * BLE, so an edge learning model installed after another model is set up
- * too. */
-static int initiate_kws_inference(uint8_t is_el_model_l) {
+ * too. A model whose edge learning cannot be set up still runs inference, and
+ * reports that it cannot learn. */
+static void initiate_kws_inference(uint8_t is_el_model_l) {
     if (is_el_model_l && setup_edge_learning() != SUCCESS) {
-        return -EFAILURE;
+        is_el_model = 0;
     }
     if (is_kws_inference_started) {
-        return SUCCESS;
+        return;
     }
 
     kws_set_edge_state(STATE_INFERENCE);
@@ -1073,7 +1085,6 @@ static int initiate_kws_inference(uint8_t is_el_model_l) {
     kws_config_notify_dmic_started();
     kws_app_running = true;
     is_kws_inference_started = true;
-    return SUCCESS;
 }
 /* Defined later in this file; forward-declared so update_model_params() can
  * apply the inference mode carried in the model metadata. */
@@ -1717,16 +1728,11 @@ static void learn_select_on_user_input(int input_type) {
             }
             break;
         case USER_INPUT_SP(0):
-            if (cur_kws_edge_novel_class <= KWS_EDGE_MAX_NOVEL_CLASS_ID) {
-                switch_mode(STATE_LEARNING);
-            }
+            switch_mode(STATE_LEARNING);
             break;
         case USER_INPUT_SP(1):
-            cur_kws_edge_novel_class++;
-            if (cur_kws_edge_novel_class > KWS_EDGE_MAX_NOVEL_CLASS_ID) {
-                cur_kws_edge_novel_class = KWS_EDGE_NOVEL_CLASS_BASE_ID;
-            }
-            LOG_INF("class ID selected is %d", cur_kws_edge_novel_class);
+            edge_selected_class = (edge_selected_class + 1) % g_num_edge_learn_classes;
+            LOG_INF("class ID selected is %u", edge_first_class + edge_selected_class);
             break;
         case USER_INPUT_LP(1):
             reset_learned_weights(base_labels_wts_ptr);
@@ -1886,7 +1892,7 @@ __aligned(32) static uint8_t learn_aug_buf[SPECTROGRAM_COUNT][SPECTROGRAM_RES];
 static void akd_learn_fetch_handler(struct k_work* work) {
     ARG_UNUSED(work);
 
-    int32_t label = cur_kws_edge_novel_class;
+    int32_t label = edge_first_class + edge_selected_class;
 
     /* Retrieve learning result for the completed augmentation */
     if (-EFAILURE == akida_fetch((uint8_t*)learn_aug_buf, akd_op_size, false)) {
@@ -1940,8 +1946,7 @@ static void complete_structured_learning(void) {
     if (SUCCESS ==
         save_weights_from_mesh(learn_weights_buff_ptr,
                                saved_learn_weights_ptr->learn_weights_data.learn_weights_size)) {
-        saved_learn_weights_ptr->learn_weights_data.label_learnt_val |=
-            1 << (cur_kws_edge_novel_class - KWS_EDGE_NOVEL_CLASS_BASE_ID);
+        saved_learn_weights_ptr->learn_weights_data.label_learnt_val |= 1u << edge_selected_class;
         LOG_INF("learn: weights saved MESH->MEM");
 
         save_weights_to_flash();
@@ -1949,7 +1954,8 @@ static void complete_structured_learning(void) {
 
         learning_completed();
     } else {
-        LOG_ERR("learn: akida_save_learn_weights failed for class %d", cur_kws_edge_novel_class);
+        LOG_ERR("learn: akida_save_learn_weights failed for class %u",
+                edge_first_class + edge_selected_class);
     }
     akida_learn_mode(false);
 
@@ -2048,7 +2054,7 @@ static void learn_process_handler(struct k_work* work) {
     ARG_UNUSED(work);
 
     int raw_len = learn_state.capture_write_idx;
-    int32_t label = cur_kws_edge_novel_class;
+    int32_t label = edge_first_class + edge_selected_class;
 
     int keyword_len = trim_captured_keyword(learn_state.captured_mfcc, raw_len);
     LOG_INF("learn: trimmed to %d frames (was %d)", keyword_len, raw_len);
@@ -2253,12 +2259,12 @@ static void learning_on_user_input(int input_type) {
                                learn_weights_buff_ptr,
                                saved_learn_weights_ptr->learn_weights_data.learn_weights_size)) {
                 saved_learn_weights_ptr->learn_weights_data.label_learnt_val |=
-                    1 << (cur_kws_edge_novel_class - KWS_EDGE_NOVEL_CLASS_BASE_ID);
+                    1u << edge_selected_class;
                 save_weights_to_flash();
                 LOG_INF("Save Weights from MEM->FLASH");
             } else {
-                LOG_ERR("Sync:akida_save_learn_weights function has failed for label %d ",
-                        cur_kws_edge_novel_class);
+                LOG_ERR("Sync:akida_save_learn_weights function has failed for label %u ",
+                        edge_first_class + edge_selected_class);
             }
 
             akida_learn_mode(false);
@@ -2280,11 +2286,11 @@ static void learning_on_user_input(int input_type) {
                                learn_weights_buff_ptr,
                                saved_learn_weights_ptr->learn_weights_data.learn_weights_size)) {
                 saved_learn_weights_ptr->learn_weights_data.label_learnt_val |=
-                    1 << (cur_kws_edge_novel_class - KWS_EDGE_NOVEL_CLASS_BASE_ID);
+                    1u << edge_selected_class;
                 LOG_INF("Save Weights from MESH->MEM");
             } else {
-                LOG_ERR("Sync:akida_save_learn_weights function has failed for label %d ",
-                        cur_kws_edge_novel_class);
+                LOG_ERR("Sync:akida_save_learn_weights function has failed for label %u ",
+                        edge_first_class + edge_selected_class);
             }
 
             akida_learn_mode(false);

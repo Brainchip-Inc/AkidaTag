@@ -1059,7 +1059,7 @@ __Learn Select mode__
 ```
 >> app el 1
 ```
- - Below CLI command cycles between novel class selection which are to be learned. class_33 **-->** class_34 **-->** class_35 **-->** class_33.
+ - Below CLI command selects the next novel class to be learned. The novel classes are the model's last `edge_learning.num_el_classes` output classes, so with the 15-class example above the selection cycles class 12 **-->** class 13 **-->** class 14 **-->** class 12. The board refuses edge learning for a model whose `num_el_classes` is 0, above 32 or above its class count, and runs it for inference only.
 ```
 >> app el 3
 ```
