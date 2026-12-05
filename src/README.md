@@ -1075,7 +1075,7 @@ __Learn Select mode__
 
 __Class labels__
  - Each novel class is reported under a label, `cls_<class id>` by default. The phone sets custom labels over BLE with `CMD_KWS_STATE` (see `docs/developer-guide.md`), and reads every class's state and label in the state report.
- - Labels are stored in `/ext/kwslbl.bin`, next to the learned weights in `/ext/kwswts.bin`. They go back to the defaults when the learned classes are reset, or when the board discards its stored learned data.
+ - Labels are stored in `/ext/kwslbl.bin`, next to the learned weights in `/ext/kwswts.bin`. Both belong to the model they were learned on: they survive a reboot, stay stored but unused while a model that cannot learn is installed, and come back when that same model is installed again. Installing a different edge learning model, or resetting the learned classes, discards them.
 
 __Learning mode__
  - Switching to learning mode is preceded with a forced delay to avoid learning button push sounds (incase learning happens through buttons)

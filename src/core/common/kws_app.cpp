@@ -495,6 +495,16 @@ typedef struct _learn_weights {
 } learn_weights;
 
 /**
+ * What identifies an installed model package exactly.
+ */
+typedef struct _model_identity {
+    /** CRC of the model's header and program info */
+    uint32_t info_crc;
+    /** CRC of the model's program data */
+    uint32_t data_crc;
+} model_identity;
+
+/**
  * Saved learn Weights structure declaration.
  *
  */
@@ -505,9 +515,14 @@ typedef struct _saved_learn_weights {
      * stored in flash
      */
     uint32_t total_saved_learn_weights_size;
+    /** the model the weights were learned on, the only one they are applied to */
+    model_identity model;
     /** this will hold the size learn_weights data information */
     learn_weights learn_weights_data;
 } saved_learn_weights;
+
+/** The edge learning model installed, which new learned weights belong to */
+static model_identity edge_model;
 
 /**
  * This pointer points saved_learn_weights structure data. The learned weights
@@ -845,6 +860,7 @@ extern "C" void kws_app_get_state(kws_app_state_t* state) {
  */
 static void init_learn_weights_mem(uint32_t layer_mem_size) {
     saved_learn_weights_ptr->total_saved_learn_weights_size = sizeof(saved_learn_weights);
+    saved_learn_weights_ptr->model = edge_model;
 
     /* store the last layer size information */
     saved_learn_weights_ptr->learn_weights_data.learn_weights_size = layer_mem_size;
@@ -1067,61 +1083,52 @@ static void update_weights_to_mesh() {
     }
 }
 
-/* Load the learned weights stored in flash and apply them. Returns true when
- * stored weights for this model were loaded, false when there are none or they
- * do not fit it. */
+/* True when the stored weights just read, `read` bytes of the `size` expected,
+ * are whole, undamaged and were learned on the model being set up. */
+static bool stored_weights_fit_model(ssize_t read, uint32_t size) {
+    const saved_learn_weights* stored = saved_learn_weights_ptr;
+    return read == (ssize_t)size && stored->total_saved_learn_weights_size == size &&
+           stored->crc == crc32_ieee((const uint8_t*)stored + 4, size - 4) &&
+           stored->model.info_crc == edge_model.info_crc &&
+           stored->model.data_crc == edge_model.data_crc;
+}
+
+/* Load the learned weights stored in flash and apply them, if they were learned
+ * on the model being set up. Weights learned on another model, damaged ones and
+ * ones stored without a model are deleted. Returns true when weights were
+ * loaded. */
 static bool read_learn_weights_from_flash(void) {
-    bool loaded = false;
+    const uint32_t size = saved_learn_weights_ptr->total_saved_learn_weights_size;
     struct fs_file_t file;
     fs_file_t_init(&file);
 
-    int ret = fs_open(&file, LEARN_WEIGHTS_FILE_NAME, FS_O_READ);
-
-    if (ret == 0) {
-        ret = fs_read(&file, (uint8_t*)saved_learn_weights_ptr,
-                      saved_learn_weights_ptr->total_saved_learn_weights_size);
-
-        fs_close(&file);
-
-        /* if same number of bytes are read from flash, then check CRC else user to
-         * do re-learning*/
-        if (ret == (int)saved_learn_weights_ptr->total_saved_learn_weights_size) {
-            uint32_t crc32 =
-                crc32_ieee((uint8_t*)saved_learn_weights_ptr + 4,
-                           (saved_learn_weights_ptr->total_saved_learn_weights_size - 4));
-            /* if CRC is failed then user to do re-learning*/
-            if (crc32 != saved_learn_weights_ptr->crc) {
-                LOG_ERR(
-                    "learn weights CRC check failed, %d bytes read from flash and "
-                    "there is an error in reading learning data, user need to "
-                    "perform learning again ",
-                    ret);
-                reset_saved_weights();
-            } else {
-                LOG_INF(
-                    "%d bytes are read from flash (learn weights) to "
-                    "saved_learn_weights_ptr location ",
-                    ret);
-                if (saved_learn_weights_ptr->learn_weights_data.label_learnt_val) {
-                    update_weights_to_mesh();
-                }
-                loaded = true;
-            }
-        } else {
-            LOG_WRN("incorrect number of bytes read from flash, user need to re-learn ");
-            reset_saved_weights();
-        }
-    } else {
+    if (fs_open(&file, LEARN_WEIGHTS_FILE_NAME, FS_O_READ) != 0) {
         LOG_ERR("read_learn_weights_from_flash: saved learn weights file open failed ");
+        return false;
     }
-    return loaded;
+    const ssize_t read = fs_read(&file, (uint8_t*)saved_learn_weights_ptr, size);
+    fs_close(&file);
+
+    if (!stored_weights_fit_model(read, size)) {
+        LOG_WRN("stored learned weights do not belong to this model, deleting them");
+        fs_unlink(LEARN_WEIGHTS_FILE_NAME);
+        reset_saved_weights();
+        return false;
+    }
+    LOG_INF("%d bytes are read from flash (learn weights) to saved_learn_weights_ptr location ",
+            (int)read);
+    if (saved_learn_weights_ptr->learn_weights_data.label_learnt_val) {
+        update_weights_to_mesh();
+    }
+    return true;
 }
 
-/* Take the edge learning classes from the model just programmed, size the
- * learned weights buffers for it and apply the weights and labels stored
- * earlier, if flash holds any. Returns SUCCESS, or -EFAILURE when the model's
- * class count is unusable or the buffers cannot be allocated. */
-static int setup_edge_learning(void) {
+/* Take the edge learning classes from `model`, the model just programmed, size
+ * the learned weights buffers for it and apply the weights and labels stored
+ * earlier, if flash holds some learned on this same model. Returns SUCCESS, or
+ * -EFAILURE when the model's class count is unusable or the buffers cannot be
+ * allocated. */
+static int setup_edge_learning(model_identity model) {
     if (g_num_edge_learn_classes == 0 || g_num_edge_learn_classes > KWS_EDGE_MAX_CLASSES ||
         g_num_edge_learn_classes > g_num_classes) {
         LOG_ERR("edge learning needs 1 to %d of the model's %u classes, not %u",
@@ -1130,6 +1137,7 @@ static int setup_edge_learning(void) {
     }
     edge_first_class = g_num_classes - g_num_edge_learn_classes;
     edge_selected_class = 0;
+    edge_model = model;
 
     mesh_learn_weights_size = akida_learn_mem_size();
 
@@ -1169,13 +1177,13 @@ static int setup_edge_learning(void) {
     return SUCCESS;
 }
 
-/* Prepare the model just programmed and, the first time a model is programmed,
- * start the inference pipeline. Runs on every model install, at boot and over
- * BLE, so an edge learning model installed after another model is set up
- * too. A model whose edge learning cannot be set up still runs inference, and
- * reports that it cannot learn. */
-static void initiate_kws_inference(uint8_t is_el_model_l) {
-    if (is_el_model_l && setup_edge_learning() != SUCCESS) {
+/* Prepare `model`, the model just programmed, and, the first time a model is
+ * programmed, start the inference pipeline. Runs on every model install, at
+ * boot and over BLE, so an edge learning model installed after another model
+ * is set up too. A model whose edge learning cannot be set up still runs
+ * inference, and reports that it cannot learn. */
+static void initiate_kws_inference(uint8_t is_el_model_l, model_identity model) {
+    if (is_el_model_l && setup_edge_learning(model) != SUCCESS) {
         is_el_model = 0;
     }
     kws_state_report();
@@ -1525,7 +1533,7 @@ extern "C" int kws_app_init(void) {
         return -1;
     }
 
-    initiate_kws_inference(is_el_model);
+    initiate_kws_inference(is_el_model, {kws_meta.model_info_hdr_crc32, kws_data_meta.data_crc32});
 
     LOG_INF("data to check : model_size %d, class %d ",
             kws_meta.info_data_len + kws_data_meta.data_length, g_num_classes);
@@ -2548,7 +2556,8 @@ extern "C" int infer(int app_index_l) {
         LOG_PRINTK("Word : %s\n",
                    (class_id >= 0 && class_id < kws_new_tags_count) ? kws_new_tags[class_id] : "?");
         kws_model_present = true;
-        initiate_kws_inference(is_el_model);
+        initiate_kws_inference(is_el_model,
+                               {infer_meta.model_info_hdr_crc32, infer_data_meta.data_crc32});
     }
 
     /* [bench] consolidated per-frequency breakdown for the SPI-clock sweep. */

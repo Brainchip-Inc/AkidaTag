@@ -475,9 +475,15 @@ is 0 to 16 characters from `A-Z`, `a-z`, `0-9`, space, `-` and `_`, with no lead
 space. The board answers `15:LABEL:<index>:OK`, followed by a report, or
 `15:LABEL:<index>:ERR:<reason>`: `STATE` when the loaded model cannot learn, `INDEX`, `LEN`,
 `CHARS`, or `FS` when it could not be stored. Labels are kept in `/ext/kwslbl.bin`, next to the
-learned weights in `/ext/kwswts.bin`, and go back to the defaults when the classes are reset or
-the board discards its stored learned data, which it does when there is none or it does not fit
-the model being loaded. A detection of an edge learning class reaches the phone under its label.
+learned weights in `/ext/kwswts.bin`. A detection of an edge learning class reaches the phone
+under its label.
+
+Learned classes and their labels belong to the model they were learned on. The board stores that
+model's identity, the CRCs of its info and its data, with the learned weights, and applies them
+only when that same model is loaded: they survive a reboot, and installing a model that cannot
+learn leaves them stored but unused until the edge learning model is installed again. Installing
+a different edge learning model discards them, as resetting the classes does, and learned weights
+stored without a model identity by earlier firmware are discarded the first time they are loaded.
 
 **Model transfer service**, UUID `f000aa00-0451-4000-b000-000000000000`: metadata
 characteristics, a control characteristic (start, abort), a data characteristic that carries an
