@@ -19,8 +19,7 @@ The last phase drives the state machine into a learning session and back out,
 which the board confirms with its learning-started acknowledgement. Nothing is
 spoken at the board: whether a keyword registers depends on the room and the
 speaker, so that stays a manual check. Leaving the session resets the learned
-classes, which is the one exit that does not record the unfinished session as
-a learned class, so run this only on a board whose learned classes can go.
+classes, so run this only on a board whose learned classes can go.
 
 Requires an edge-learning model on the board; with any other model the firmware
 refuses every edge-learning command and nothing here can pass.

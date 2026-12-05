@@ -2258,8 +2258,10 @@ static void learning_on_user_input(int input_type) {
             if (SUCCESS == save_weights_from_mesh(
                                learn_weights_buff_ptr,
                                saved_learn_weights_ptr->learn_weights_data.learn_weights_size)) {
-                saved_learn_weights_ptr->learn_weights_data.label_learnt_val |=
-                    1u << edge_selected_class;
+                if (learn_state.total_fit_calls > 0) {
+                    saved_learn_weights_ptr->learn_weights_data.label_learnt_val |=
+                        1u << edge_selected_class;
+                }
                 save_weights_to_flash();
                 LOG_INF("Save Weights from MEM->FLASH");
             } else {
@@ -2285,8 +2287,10 @@ static void learning_on_user_input(int input_type) {
             if (SUCCESS == save_weights_from_mesh(
                                learn_weights_buff_ptr,
                                saved_learn_weights_ptr->learn_weights_data.learn_weights_size)) {
-                saved_learn_weights_ptr->learn_weights_data.label_learnt_val |=
-                    1u << edge_selected_class;
+                if (learn_state.total_fit_calls > 0) {
+                    saved_learn_weights_ptr->learn_weights_data.label_learnt_val |=
+                        1u << edge_selected_class;
+                }
                 LOG_INF("Save Weights from MESH->MEM");
             } else {
                 LOG_ERR("Sync:akida_save_learn_weights function has failed for label %u ",
