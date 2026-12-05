@@ -313,15 +313,15 @@ def test_infer_kws(ser, timeout):
 
         if line:
             print(f"RX: {line}")
-            l = line.lower()
+            lowered = line.lower()
 
-            if "class : 1" in l:
+            if "class : 1" in lowered:
                 class_ok = True
 
-            if "word : go" in l:
+            if "word : go" in lowered:
                 word_ok = True
 
-            if "app inference completed" in l:
+            if "app inference completed" in lowered:
                 inference_done = True
 
             if class_ok and word_ok and inference_done:
