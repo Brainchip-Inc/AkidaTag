@@ -397,7 +397,9 @@ void cli_worker_proc_thread(void* a, void* b, void* c) {
     }
 }
 
-/* shell cli function to set external host MCU/AKD1500 as SPI master */
+/* shell cli function to set external host MCU/AKD1500 as SPI master. Not a
+ * FlashClaim, whose release hands the flash back to the AKD1500: the routing
+ * chosen here is meant to outlast the command. */
 static int cmd_set(const struct shell* shell, size_t argc, char** argv) {
     if (argc != 2) {
         LOG_INF("Usage: set <bool>");
@@ -410,12 +412,14 @@ static int cmd_set(const struct shell* shell, size_t argc, char** argv) {
         LOG_INF("Invalid <bool> value %d", value);
         return -EINVAL;
     }
+    k_mutex_lock(&akd_flash_mutex, K_FOREVER);
+    akd_wake_get();
+    akida_config_spi(value);
     if (value == 1) {
-        akida_config_spi(value);
         spi_flash_read_id(spi_driver);
-    } else {
-        akida_config_spi(value);
     }
+    akd_wake_put();
+    k_mutex_unlock(&akd_flash_mutex);
 
     return 0;
 }

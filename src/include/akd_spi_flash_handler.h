@@ -28,6 +28,9 @@ extern const int64_t program_info_len[];
 /* #################################################################### */
 
 void akida_config_spi(bool is_mcu_master);
+/* Serialises access to the AKD1500 model flash and the akida_config_spi()
+ * routing of its S2M feedthrough. */
+extern struct k_mutex akd_flash_mutex;
 void init_akd_1500_spi_flash();
 void akida_spiflash_init();
 /* Read the AKD1500 device ID over SPI and print it (pass a shell, or nullptr to
