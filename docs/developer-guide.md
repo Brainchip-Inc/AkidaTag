@@ -402,8 +402,10 @@ Sample inputs for a model go under `src/apps/<name>/sample_input/`.
 **Test it.** `./scripts/run.sh -d -t` runs the hardware-in-the-loop test over the console (device
 ID, SRAM, flash ID, erase, watchdog, microphone, IMU), and `-t --infer-test` runs an inference
 once a model is loaded. `src/utils/edge_learning_hil_test.py` drives the edge learning state
-machine over Bluetooth from a machine with no serial port, and `src/utils/model_update_hil_test.py`
-exercises the model transfer. In CI, a maintainer starts the board test by commenting `/dk-test`
+machine over Bluetooth from a machine with no serial port; given `--plain-package` and
+`--el-package`, the two model `.zip` files, it also replays model installs around edge learning,
+with a keyword said at the board when it asks. `src/utils/model_update_hil_test.py` exercises the
+model transfer. In CI, a maintainer starts the board test by commenting `/dk-test`
 on a pull request.
 
 ## 12. The Bluetooth interface

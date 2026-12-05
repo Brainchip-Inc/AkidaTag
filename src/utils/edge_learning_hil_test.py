@@ -27,13 +27,28 @@ classes, so run this only on a board whose learned classes can go.
 
 Requires an edge-learning model on the board; with any other model the firmware
 refuses every edge-learning command and nothing here can pass.
+
+Given the plain and the edge-learning model packages, the .zip files the phone
+installs, a last phase replays model installs around edge learning: plain, edge
+learning, a class learned, plain while edge learning is on, then edge learning
+again. Every install must be confirmed with no reset, end edge learning, and
+report the classes of the model installed, and the class learned on the
+edge-learning model must come back, learned and labelled, when that model is
+installed again. Learning needs a keyword said at the board five times when the
+test asks for it. The phase leaves the edge-learning model installed with its
+learned classes reset.
 """
 
 import argparse
 import asyncio
 import os
 import sys
+import tempfile
 import time
+import zipfile
+from pathlib import Path
+
+import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import send_model_via_ble as ref  # noqa: E402
@@ -59,6 +74,10 @@ EDGE_START_LEARNING = 1
 EDGE_RESET_LEARNED = 2
 EDGE_NEXT_CLASS = 3
 ACK_LEARNING_START = 0xA6
+ACK_LEARNING_DONE = 0xA7
+LEARN_UTTERANCES = 5
+LEARN_TIMEOUT_S = 120.0
+LEARNED_LABEL = "Install Tag"
 
 # CONFIG_APP_WDT_TIMEOUT_MS in prj.conf. A handler that hangs the BT RX thread
 # resets the board within this, so holding longer is what proves it did not.
@@ -471,6 +490,153 @@ async def check_stop_ends_edge_learning(link):
     return await expect_state(link, "stop ends edge learning", inference=0, edge=0)
 
 
+def unpack_package(path, into):
+    """Unpack a model package the phone installs.
+
+    Args:
+        path: The .zip, holding info.yaml and the two program files.
+        into: Directory to unpack it into.
+
+    Returns:
+        (metadata, info_path, data_path), the metadata read from info.yaml.
+    """
+    with zipfile.ZipFile(path) as package:
+        package.extractall(into)
+    info_yaml = next(Path(into).rglob("info.yaml"))
+    info_path = next(info_yaml.parent.glob("*_program_info.bin"))
+    data_path = next(info_yaml.parent.glob("*_program_data.bin"))
+    with open(info_yaml) as fh:
+        metadata = yaml.safe_load(fh)
+    return metadata, info_path, data_path
+
+
+class _OpenClient:
+    """Hand the open link to send_file, which expects to connect by itself."""
+
+    def __init__(self, client):
+        self._client = client
+
+    async def __aenter__(self):
+        return self._client
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+async def install_package(link, package, label):
+    """Install a model package over the open link and prove the board survived.
+
+    Passes when the board confirms the model installed and running, and then
+    stays connected for longer than the watchdog period.
+    """
+    metadata, info_path, data_path = package
+    edge = metadata.get("edge_learning") or {}
+    prefix = info_path.name.replace("_program_info.bin", "")
+    print(f"::group::{label}")
+    ref.BleakClient = lambda _address, **_kwargs: _OpenClient(link.client)
+    try:
+        installed = await ref.send_file(
+            link.client.address,
+            str(data_path),
+            str(info_path),
+            input_shape=metadata["input_shape"],
+            output_shape=metadata["output_shape"],
+            flash_address=int(str(metadata["flash_address"]), 0),
+            is_edge_learned=bool(edge.get("enabled")),
+            num_edge_classes=((int(edge.get("num_neurons") or 1) & 0xFFFF) << 16)
+            | (int(edge.get("num_el_classes") or 0) & 0xFFFF),
+            fs_name=f"/model_meta/{prefix}",
+            model_name=metadata.get("app", ""),
+            mfcc_fs=metadata.get("mfcc_fs", 0.0),
+            silence_class=metadata.get("silence_class", 0),
+            unknown_class=metadata.get("unknown_class", 0),
+            inference_mode=1 if str(metadata.get("inference_mode")) == "async" else 0,
+        )
+    except Exception as exc:
+        print(f"{link.stamp()} install failed: {exc!r}")
+        installed = False
+    finally:
+        try:
+            await link.client.stop_notify(ref.STATUS_CHAR_UUID)
+        except Exception:
+            pass
+    passed = installed and await stays_alive(link, label)
+    print(("PASS " if passed else "FAIL ") + label)
+    print("::endgroup::")
+    return passed
+
+
+async def learn_first_class(link):
+    """Label class 0 and learn it, with a keyword said at the board.
+
+    Ends in class selection, as a completed learning session does.
+    """
+    if not await set_label(link, 0, LEARNED_LABEL, "OK"):
+        return False
+    if not await command_and_stay_alive(link, EDGE_TOGGLE, "installs: toggle on"):
+        return False
+    if await link.write_edge_command(EDGE_START_LEARNING) is None:
+        print("FAIL installs: the start-learning write did not return")
+        return False
+    if not await link.wait_edge_ack(ACK_LEARNING_START, 6.0):
+        print("FAIL installs: no learning-started acknowledgement")
+        return False
+    print(f"::notice::Say one keyword {LEARN_UTTERANCES} times at the board now")
+    if not await link.wait_edge_ack(ACK_LEARNING_DONE, LEARN_TIMEOUT_S):
+        print("FAIL installs: learning did not complete; was the keyword said?")
+        await link.write_edge_command(EDGE_NEXT_CLASS)
+        return False
+    return await expect_learned_class(link, "installs: class 0 learned")
+
+
+async def expect_learned_class(link, label, **expected):
+    """Pass when class 0 is learned under LEARNED_LABEL and `expected` holds."""
+    report = await request_state(link)
+    first = report["classes"][0] if report and report["count"] else None
+    passed = first == {"learned": 1, "label": LEARNED_LABEL} and all(
+        report[k] == v for k, v in expected.items()
+    )
+    print(f"{'PASS' if passed else 'FAIL'} {label}: state {report}")
+    return passed
+
+
+async def check_installs_around_edge_learning(link, plain_package, el_package):
+    """Install plain, edge learning, learn a class, plain during it, edge learning.
+
+    After every install edge learning is off, inference runs as it did before
+    edge learning, and the report has the class count of the model installed.
+    The class learned before the plain install comes back with the edge
+    learning model. The learned classes are reset at the end.
+    """
+    count = int(el_package[0]["edge_learning"]["num_el_classes"])
+    await link.send_nus_command(CMD_DEPLOY_START)
+    if not await link.expect_command_ack(CMD_DEPLOY_START):
+        print("FAIL: CMD_DEPLOY_START was not acknowledged")
+        return False
+    return (
+        await install_package(link, plain_package, "installs: plain")
+        and await expect_state(link, "installs: plain", inference=1, edge=0, count=0)
+        and await install_package(link, el_package, "installs: edge learning")
+        and await expect_state(
+            link, "installs: edge learning", inference=1, edge=0, count=count
+        )
+        and await learn_first_class(link)
+        and await install_package(
+            link, plain_package, "installs: plain during edge learning"
+        )
+        and await expect_state(
+            link, "installs: plain ends edge learning", inference=1, edge=0, count=0
+        )
+        and await install_package(link, el_package, "installs: edge learning again")
+        and await expect_learned_class(
+            link, "installs: learned class kept", inference=1, edge=0, count=count
+        )
+        and await command_and_stay_alive(link, EDGE_TOGGLE, "installs: toggle on")
+        and await command_and_stay_alive(link, EDGE_RESET_LEARNED, "installs: reset")
+        and await command_and_stay_alive(link, EDGE_TOGGLE, "installs: toggle off")
+    )
+
+
 async def run(args):
     """Run every phase against the board and return the per-phase results."""
     device = await find_board(args.device_name)
@@ -488,6 +654,15 @@ async def run(args):
         results["toggle burst"] = await check_toggle_burst(link, args.burst)
         results["learning session"] = await check_learning_session(link)
         results["stop ends edge learning"] = await check_stop_ends_edge_learning(link)
+        if args.plain_package:
+            with tempfile.TemporaryDirectory() as unpacked:
+                plain_package = unpack_package(args.plain_package, Path(unpacked, "p"))
+                el_package = unpack_package(args.el_package, Path(unpacked, "el"))
+                results[
+                    "installs around edge learning"
+                ] = await check_installs_around_edge_learning(
+                    link, plain_package, el_package
+                )
     finally:
         await link.disconnect()
     return results
@@ -507,7 +682,15 @@ def main():
     parser.add_argument(
         "--burst", type=int, default=10, help="rapid toggles to send back to back"
     )
+    parser.add_argument(
+        "--plain-package", help="plain keyword spotting model .zip, for the installs"
+    )
+    parser.add_argument(
+        "--el-package", help="edge-learning model .zip, for the installs"
+    )
     args = parser.parse_args()
+    if bool(args.plain_package) != bool(args.el_package):
+        parser.error("--plain-package and --el-package go together")
 
     args.device_name = args.device_name or ref.get_device_name()
     if not args.device_name:
