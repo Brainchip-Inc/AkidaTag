@@ -2,6 +2,7 @@
 #include "ble_services/ble_initialization.h"
 #include "ble_services/battery_service.h"
 #include "ble_services/ble_frame.h"
+#include "ble_services/kws_state_service.h"
 
 #include "kws_app.h"
 #include "kws_config.h"
@@ -45,7 +46,6 @@ LOG_MODULE_REGISTER(ble_initialization, CONFIG_LOG_DEFAULT_LEVEL);
 #define FRAME_BUFFER_SIZE 128
 #define MTU_FRAME_BUFFER_SIZE 244
 #define DATA_PART_SIZE 96
-#define SEND_FRAME_TIMEOUT_MS 100
 #define MAX_NUS_RX_BUFFER_SIZE 245
 #define NUM_STATES 3
 #ifdef CONFIG_DK_BOARD
@@ -55,11 +55,18 @@ static bool app_button_state;
 
 static struct bt_conn* current_conn = NULL;
 static bool notifications_enabled = false;
-static bool send_in_progress = false;
+
+/* NUS notifications handed to the stack that it has not yet passed to the
+ * controller. */
+static atomic_t nus_queued;
+
+/* Longest send_frame() waits for a free notification buffer. Buffers free up
+ * within a connection event or two, so only a stalled link reaches it. */
+#define NUS_BUFFER_WAIT_MS 500
 
 /* ==================== WAVEFORM STREAM STATE ====================
  * Tracks link quality for the binary PCM-envelope stream. If the peer
- * negotiates a small MTU or the NUS retry rate climbs, the firmware
+ * negotiates a small MTU or frames start being skipped, the firmware
  * auto-downshifts from 134-byte envelope frames to 70-byte decimation
  * frames. See send_pcm_wave() and wave_fallback_active(). */
 #define WAVE_MAGIC 0x42
@@ -68,14 +75,30 @@ static bool send_in_progress = false;
 #define WAVE_DEC_N_SAMPLES 32
 #define WAVE_ENV_FRAME_LEN (WAVE_HEADER_LEN + WAVE_ENV_N_SAMPLES * 2)
 #define WAVE_DEC_FRAME_LEN (WAVE_HEADER_LEN + WAVE_DEC_N_SAMPLES * 2)
-#define WAVE_FALLBACK_RETRY_THRESHOLD 5
+#define WAVE_FALLBACK_SKIP_THRESHOLD 5
 #define WAVE_FALLBACK_WINDOW 50
 #define WAVE_RECOVER_CLEAN_FRAMES 100
 #define WAVE_MTU_MIN_FOR_ENVELOPE 140
+/* Waveform frames the stack may hold before the next one is skipped. */
+#define WAVE_MAX_QUEUED 2
 
 static bool wave_fallback = false;
 static uint16_t wave_negotiated_mtu = 23; /* default ATT MTU until exchange */
-static uint32_t nus_retry_counter = 0;
+
+/* ==================== LINK SPEED ====================
+ * The fast link attends every connection event at 15 ms. The relaxed link,
+ * CONFIG_BT_PERIPHERAL_PREF_*, may skip idle events: the controller still wakes
+ * at the next event whenever it has data to send, so replies and keyword
+ * results go out promptly in either mode. */
+#define LINK_RELAX_DELAY_S 5
+
+static const struct bt_le_conn_param link_fast_param = BT_LE_CONN_PARAM_INIT(12, 12, 0, 400);
+static const struct bt_le_conn_param link_relaxed_param =
+    BT_LE_CONN_PARAM_INIT(CONFIG_BT_PERIPHERAL_PREF_MIN_INT, CONFIG_BT_PERIPHERAL_PREF_MAX_INT,
+                          CONFIG_BT_PERIPHERAL_PREF_LATENCY, CONFIG_BT_PERIPHERAL_PREF_TIMEOUT);
+
+/* enum ble_link_user bits of everything that currently needs the fast link. */
+static atomic_t fast_link_users;
 
 /* ==================== DEVICE INFORMATION ====================
  * FOR TESTING PURPOSES ONLY - Static data for initial development
@@ -166,68 +189,94 @@ static const struct bt_data ad[] = {
 };
 
 /**
- * @brief Send a raw byte buffer over NUS with flow control.
+ * @brief Ask the phone for the fast link while anything needs it, else the relaxed one.
  *
- * Owns the send_in_progress mutex and a bounded retry loop. Shared by the
- * ASCII send_frame() path and the binary send_pcm_wave() path.
- *
- * @param buf Pointer to bytes to send
- * @param len Number of bytes
- * @return int 0 on success, negative error code on failure
+ * Runs on the system workqueue, so requests never race each other, and asks only
+ * when the link is not already in the wanted mode.
  */
-static int nus_send_raw(const uint8_t* buf, size_t len) {
-    const int max_retries = 10;
+static void apply_link_speed(struct k_work* work) {
+    ARG_UNUSED(work);
+    bool fast = atomic_get(&fast_link_users) != 0;
+    const struct bt_le_conn_param* param = fast ? &link_fast_param : &link_relaxed_param;
+    struct bt_conn_info info;
 
-    if (!current_conn || !notifications_enabled) {
-        return -ENOTCONN;
+    if (!current_conn || bt_conn_get_info(current_conn, &info) != 0) {
+        return;
     }
-
-    /* Wait for previous send to complete
-       100 × 10 ms = 1000 ms */
-    int wait_count = 0;
-    while (send_in_progress && wait_count < SEND_FRAME_TIMEOUT_MS) {
-        k_sleep(K_MSEC(10));
-        wait_count++;
+    if (info.le.interval >= param->interval_min && info.le.interval <= param->interval_max &&
+        info.le.latency == param->latency) {
+        return;
     }
-
-    if (send_in_progress) {
-        LOG_INF("Timeout waiting for previous send\n");
-        return -EBUSY;
+    int err = bt_conn_le_param_update(current_conn, param);
+    if (err) {
+        LOG_WRN("Could not request the %s link (err %d)", fast ? "fast" : "relaxed", err);
+        return;
     }
+    LOG_INF("Requested the %s link", fast ? "fast" : "relaxed");
+}
 
-    send_in_progress = true;
+static K_WORK_DELAYABLE_DEFINE(link_speed_work, apply_link_speed);
 
-    for (int i = 0; i < max_retries; i++) {
-        int err = bt_nus_send(current_conn, buf, len);
+void ble_link_hold_fast(enum ble_link_user user) {
+    atomic_or(&fast_link_users, user);
+    k_work_reschedule(&link_speed_work, K_NO_WAIT);
+}
 
-        if (err == 0) {
-            return 0;
-        } else if (err == -EAGAIN || err == -ENOMEM) {
-            nus_retry_counter++;
-            LOG_INF("Retry %d/%d (err=%d)\n", i + 1, max_retries, err);
-            k_sleep(K_MSEC(50));
-        } else {
-            send_in_progress = false;
-            LOG_ERR("Fatal error %d\n", err);
-            return err;
-        }
-    }
-
-    send_in_progress = false;
-    LOG_ERR("Failed after %d retries\n", max_retries);
-    return -ETIMEDOUT;
+void ble_link_release_fast(enum ble_link_user user) {
+    atomic_and(&fast_link_users, ~user);
+    k_work_schedule(&link_speed_work, K_SECONDS(LINK_RELAX_DELAY_S));
 }
 
 /**
- * @brief Send an ASCII frame to the connected phone.
+ * @brief Hand one NUS notification to the stack if it has a buffer free for it.
  *
- * Thin wrapper around nus_send_raw() that computes strlen and casts.
+ * @param buf Pointer to bytes to send
+ * @param len Number of bytes
+ * @return int 0 on success, -ENOMEM while every notification buffer is in use,
+ *         -ENOTCONN when no phone is subscribed, else the stack's error
+ */
+static int nus_try_send(const uint8_t* buf, size_t len) {
+    if (!current_conn || !notifications_enabled) {
+        return -ENOTCONN;
+    }
+    if (atomic_get(&nus_queued) >= CONFIG_BT_ATT_TX_COUNT) {
+        return -ENOMEM;
+    }
+
+    atomic_inc(&nus_queued);
+    int err = bt_nus_send(current_conn, buf, len);
+    if (err) {
+        atomic_dec(&nus_queued);
+    }
+    return err;
+}
+
+/**
+ * @brief Send an ASCII frame to the connected phone, waiting for a free buffer.
+ *
+ * Command replies are sent from the Bluetooth receive thread, a cooperative
+ * thread in which the stack takes a notification buffer only if one is free.
+ * The system workqueue frees each buffer as it passes the notification to the
+ * controller, and runs only while this thread sleeps, so without the wait a
+ * reply longer than the buffer pool loses its last frames.
  *
  * @param frame Null-terminated string to send
- * @return int 0 on success, negative error code on failure
+ * @return int 0 on success, negative error code on failure, -ENOMEM if no
+ *         buffer was freed within NUS_BUFFER_WAIT_MS
  */
 int send_frame(const char* frame) {
-    return nus_send_raw((const uint8_t*)frame, strlen(frame));
+    size_t len = strlen(frame);
+    int err = nus_try_send((const uint8_t*)frame, len);
+    for (int waited_ms = 0; err == -ENOMEM && waited_ms < NUS_BUFFER_WAIT_MS; waited_ms++) {
+        k_sleep(K_MSEC(1));
+        err = nus_try_send((const uint8_t*)frame, len);
+    }
+    if (err == -ENOMEM) {
+        LOG_ERR("No notification buffer freed within %d ms", NUS_BUFFER_WAIT_MS);
+    } else if (err && err != -ENOTCONN) {
+        LOG_ERR("NUS send failed (err %d)", err);
+    }
+    return err;
 }
 
 /**
@@ -353,8 +402,11 @@ bool wave_fallback_active(void) {
  * @brief Send a binary PCM waveform frame over NUS.
  *
  * Builds the 6-byte header + int16 LE payload described in the header doc for
- * send_pcm_wave(), then hands it to nus_send_raw(). Tracks retry rate and MTU
- * across calls to flip wave_fallback between envelope and decimation modes.
+ * send_pcm_wave(), then hands it to nus_try_send(), or skips it while the stack
+ * still holds WAVE_MAX_QUEUED earlier notifications: the audio thread calls this
+ * and must keep pace with the microphone rather than wait for the link. Tracks
+ * skips and MTU across calls to flip wave_fallback between envelope and
+ * decimation modes.
  *
  * Caller passes envelope data when n_samples=64 (32 interleaved min/max pairs)
  * or decimated samples when n_samples=32. The caller is responsible for
@@ -371,9 +423,8 @@ void send_pcm_wave(const int16_t* samples, uint16_t n_samples) {
 
     static uint8_t buf[WAVE_ENV_FRAME_LEN];
     static uint16_t seq = 0;
-    static uint32_t last_retry_snapshot = 0;
     static uint16_t frames_in_window = 0;
-    static uint16_t retries_in_window = 0;
+    static uint16_t skips_in_window = 0;
     static uint16_t clean_frames = 0;
 
     size_t frame_len = WAVE_HEADER_LEN + (size_t)n_samples * sizeof(int16_t);
@@ -388,26 +439,24 @@ void send_pcm_wave(const int16_t* samples, uint16_t n_samples) {
 
     memcpy(&buf[WAVE_HEADER_LEN], samples, (size_t)n_samples * sizeof(int16_t));
 
-    int err = nus_send_raw(buf, frame_len);
+    bool sent = atomic_get(&nus_queued) < WAVE_MAX_QUEUED && nus_try_send(buf, frame_len) == 0;
 
-    uint32_t retry_delta = nus_retry_counter - last_retry_snapshot;
-    last_retry_snapshot = nus_retry_counter;
     frames_in_window++;
-    retries_in_window += (uint16_t)retry_delta;
-    if (err == 0 && retry_delta == 0) {
+    if (sent) {
         clean_frames++;
     } else {
+        skips_in_window++;
         clean_frames = 0;
     }
 
     if (frames_in_window >= WAVE_FALLBACK_WINDOW) {
-        if (!wave_fallback && retries_in_window > WAVE_FALLBACK_RETRY_THRESHOLD) {
-            LOG_WRN("wave: %u retries in last %u frames, downshift to decimation",
-                    retries_in_window, WAVE_FALLBACK_WINDOW);
+        if (!wave_fallback && skips_in_window > WAVE_FALLBACK_SKIP_THRESHOLD) {
+            LOG_WRN("wave: %u of the last %u frames skipped, downshift to decimation",
+                    skips_in_window, WAVE_FALLBACK_WINDOW);
             wave_fallback = true;
         }
         frames_in_window = 0;
-        retries_in_window = 0;
+        skips_in_window = 0;
     }
 
     if (wave_fallback && clean_frames >= WAVE_RECOVER_CLEAN_FRAMES &&
@@ -573,7 +622,8 @@ static void app_display(void) {
  * - Frame 1: MF-START - Model name ("DS_CNN")
  * - Frame 2: MF-MID   - Input shape ("X x Y x Z")
  * - Frame 3: MF-MID   - Number of user-visible classes
- * - Frame 4: MF-LAST  - Keyword list, ';'-delimited (kws_new_tags[0..9])
+ * - Frame 4: MF-MID   - Keyword list, ';'-delimited (kws_new_tags[0..9])
+ * - Frame 5: MF-LAST  - 1 if the loaded model supports edge learning, else 0
  *
  * @retval None
  */
@@ -620,7 +670,7 @@ static void app_info(void) {
     }
     frame_index++;
 
-    /* Frame 4: MF-LAST - keyword list "kw0;kw1;...;kw9" from kws_new_tags[0..9]
+    /* Frame 4: MF-MID - keyword list "kw0;kw1;...;kw9" from kws_new_tags[0..9]
      */
     int off = snprintf(data_part, sizeof(data_part), "%d:", CMD_APP_INFO);
     for (int i = 0; i < 10 && off < (int)sizeof(data_part); i++) {
@@ -628,6 +678,18 @@ static void app_info(void) {
                         (i == 9) ? ",\r" : ";");
     }
     data_len = off;
+    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_MF_MID, frame_index, data_len, data_part);
+    LOG_INF("  Frame %d: data=\"%s\" (len=%d)\n", frame_index + 1, data_part, data_len);
+    err = send_frame(frame);
+    if (err) {
+        LOG_ERR("Failed to send frame %d (err %d)", frame_index + 1, err);
+        return;
+    }
+    frame_index++;
+
+    /* Frame 5: MF-LAST - edge learning support of the loaded model */
+    data_len = snprintf(data_part, sizeof(data_part), "%d:%d,\r", CMD_APP_INFO,
+                        kws_app_edge_learning_supported() ? 1 : 0);
     snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_MF_LAST, frame_index, data_len, data_part);
     LOG_INF("  Frame %d: data=\"%s\" (len=%d)\n", frame_index + 1, data_part, data_len);
     err = send_frame(frame);
@@ -875,7 +937,7 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
             break;
         case CMD_DEPLOY_START:
             LOG_INF("DEPLOY START command received\n");
-            kws_app_start();
+            kws_app_set_inference(true);
             event_flag = FLAG_ENABLE;
             send_ack(ACK_DONE, CMD_DEPLOY_START);
             break;
@@ -883,21 +945,24 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
             LOG_INF("STREAM START command received\n");
             current_stream_flag = FLAG_DISABLE;
             pdm_stream_flag = FLAG_ENABLE;
+            ble_link_hold_fast(BLE_LINK_STREAM);
             break;
         case CMD_DEPLOY_STOP:
             LOG_INF("DEPLOY STOP command received\n");
             event_flag = FLAG_DISABLE;
-            kws_app_stop();
+            kws_app_set_inference(false);
             send_ack(ACK_DONE, CMD_DEPLOY_STOP);
             break;
         case CMD_STREAM_STOP:
             LOG_INF("STREAM STOP command received\n");
             pdm_stream_flag = FLAG_DISABLE;
+            ble_link_release_fast(BLE_LINK_STREAM);
             send_ack(ACK_DONE, CMD_STREAM_STOP);
             break;
         case CMD_CURRENT_START:
             LOG_INF("STREAM CURRENT START command received\n");
             pdm_stream_flag = FLAG_DISABLE;
+            ble_link_release_fast(BLE_LINK_STREAM);
             /* Sampler runs continuously; this only enables BLE streaming of it. */
             current_stream_flag = FLAG_ENABLE;
             break;
@@ -905,6 +970,10 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
             LOG_INF("STREAM CURRENT STOP command received\n");
             current_stream_flag = FLAG_DISABLE;
             send_ack(ACK_DONE, CMD_CURRENT_STOP);
+            break;
+        case CMD_KWS_STATE:
+            LOG_INF("KWS STATE command received\n");
+            kws_state_handle_command(frame.payload);
             break;
         case CMD_RESET:
             LOG_INF("RESET command received\n");
@@ -922,12 +991,12 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
 /**
  * @brief Callback when data has been sent via NUS
  *
- * Clears the send_in_progress flag.
+ * Counts a notification the stack has passed to the controller.
  *
  * @param conn Connection object
  */
 static void nus_sent_cb(struct bt_conn* conn) {
-    send_in_progress = false;
+    atomic_dec(&nus_queued);
 }
 
 /**
@@ -1017,6 +1086,9 @@ static void connected_ble(struct bt_conn* conn, uint8_t err) {
      * The real values land once MTU exchange / link-param updates complete. */
     wave_fallback = false;
     wave_negotiated_mtu = 23;
+    /* The stack drops the sent callback of anything still queued when a link
+     * goes down, so the count cannot be carried over. */
+    atomic_set(&nus_queued, 0);
 
     /* Peripheral-initiated MTU exchange. Centrals usually initiate this on their
      * own on Android/iOS, but asking here guarantees it happens before we start
@@ -1055,8 +1127,8 @@ static void disconnected_ble(struct bt_conn* conn, uint8_t reason) {
     led_set_state(LED_STATE_NORMAL_APP);
     ble_connection_callback(BLE_NOT_CONNECTED);
     app_start_flag = FLAG_DISABLE;
-    send_in_progress = false;
     pdm_stream_flag = FLAG_DISABLE;
+    atomic_clear(&fast_link_users);
     event_flag = FLAG_DISABLE;
 #ifdef CONFIG_AKIDATAG_BOARD
     battery_service_on_disconnect();
@@ -1237,6 +1309,7 @@ int ble_init(void)
         return -1;
     }
     LOG_INF("NUS initialized\n");
+    kws_state_service_init();
     if (IS_ENABLED(CONFIG_SETTINGS)) {
         settings_load_subtree("bt");
         settings_load_subtree("boot");

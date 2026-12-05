@@ -83,6 +83,48 @@ static void compute_envelope(const int16_t* x, int N, int16_t* out_pairs, int n_
     }
 }
 
+/* A waveform frame covers 60 ms of audio whatever the audio block size, which is
+ * the cadence the phone renders the stream at. */
+#define WAVE_FRAME_SAMPLES AUDIO_MS_TO_SAMPLES(60)
+#define WAVE_WINDOWS 32
+
+static int16_t wave_samples[WAVE_FRAME_SAMPLES];
+static int wave_sample_count;
+
+/*
+Send the gathered 60 ms to the phone as one binary PCM waveform frame: 32
+min/max pairs by default, or 32 decimated samples when the BLE link has
+downshifted to fallback mode.
+*/
+static void send_wave_frame(void) {
+    if (wave_fallback_active()) {
+        int16_t dec[WAVE_WINDOWS];
+        const int stride = WAVE_FRAME_SAMPLES / WAVE_WINDOWS;
+        for (int i = 0; i < WAVE_WINDOWS; i++) {
+            dec[i] = wave_samples[i * stride];
+        }
+        send_pcm_wave(dec, WAVE_WINDOWS);
+    } else {
+        int16_t env[2 * WAVE_WINDOWS];
+        compute_envelope(wave_samples, WAVE_FRAME_SAMPLES, env, WAVE_WINDOWS);
+        send_pcm_wave(env, 2 * WAVE_WINDOWS);
+    }
+}
+
+/*
+Gather N filtered samples, sending a waveform frame each time they complete 60
+ms of audio.
+*/
+static void stream_wave(const int16_t* x, int N) {
+    for (int i = 0; i < N; i++) {
+        wave_samples[wave_sample_count++] = x[i];
+        if (wave_sample_count == WAVE_FRAME_SAMPLES) {
+            send_wave_frame();
+            wave_sample_count = 0;
+        }
+    }
+}
+
 /*
 Applies a DC blocking (high-pass) filter to a block of 16-bit PCM samples and
 computes the RMS value of the filtered signal. This function removes DC offset
@@ -91,9 +133,7 @@ making it suitable for embedded DSP / audio pipelines. The filtering is
 performed in-place, meaning the input buffer is overwritten with filtered
 samples.
 
-When BLE streaming is enabled, also emits a binary PCM waveform frame to the
-phone: 32 min/max pairs by default, or 32 decimated samples when the BLE link
-has downshifted to fallback mode.
+When BLE streaming is enabled, also streams the filtered samples to the phone.
 */
 static int dc_block_process(dc_block_t* s, int16_t* x, int N, float* rms) {
     const int32_t alpha = 32700;  // ~0.998 in Q15
@@ -126,24 +166,7 @@ static int dc_block_process(dc_block_t* s, int16_t* x, int N, float* rms) {
     *rms = sqrtf(mean);
 
     if (pdm_stream_flag && is_ble_connected()) {
-        /* Expected N=960 @ 16 kHz / 60 ms. Emit 32 windows either as min/max
-         * envelope (64 int16 = 128 B payload) or decimated samples (32 int16 =
-         * 64 B payload) depending on the BLE link's current fallback state. */
-        const int n_windows = 32;
-        if (N >= n_windows) {
-            if (wave_fallback_active()) {
-                int16_t dec[32];
-                int stride = N / n_windows;
-                for (int i = 0; i < n_windows; i++) {
-                    dec[i] = x[i * stride];
-                }
-                send_pcm_wave(dec, n_windows);
-            } else {
-                int16_t env[64];
-                compute_envelope(x, N, env, n_windows);
-                send_pcm_wave(env, n_windows * 2);
-            }
-        }
+        stream_wave(x, N);
     }
     return SUCCESS;
 }

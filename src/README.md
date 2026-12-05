@@ -420,7 +420,7 @@ MOBILE APP  ◄────────►   BLE STACK   ◄──────�
      │                           │                           │
 	 ├───Send Command────────────┼────────────────────────────►│
      │    "CMD_DEPLOY_START"     │                           │
-     │                           │                           ├───kws_app_start() + event_flag=1
+     │                           │                           ├───kws_app_set_inference(true) + event_flag=1
      │                           │                           │    (DMIC + KWS pipeline resumed,
      │                           │                           │     KWS detections sent to phone)
      │                           │                           │
@@ -444,12 +444,12 @@ MOBILE APP  ◄────────►   BLE STACK   ◄──────�
      │  └──────────────────────┘ │                           │   fallback:    every-30th-sample
      │  ┌─ decimation fallback ┐ │                           │                = 70 B / 60 ms
      │  │ n_samples = 32       │ │                           │   auto-fallback when MTU < 140 B or
-     │  │  70 B, ~9.3 kbps     │ │                           │   >5 retries in last 50 frames;
+     │  │  70 B, ~9.3 kbps     │ │                           │   >5 skipped in last 50 frames;
      │  └──────────────────────┘ │                           │   recovers after 100 clean frames.
      │                           │                           │
      ├───Send Command────────────┼────────────────────────────►│
      │    "CMD_DEPLOY_STOP"      │                           │
-     │                           │                           ├───event_flag=0 + kws_app_stop()
+     │                           │                           ├───event_flag=0 + kws_app_set_inference(false)
      │                           │                           │    (KWS detections suppressed,
      │                           │                           │     DMIC + pipeline halted)
      │                           │                           │
@@ -1049,7 +1049,7 @@ Use the following commands on the console:
 
 __Inference mode__
  -  Default mode, in this mode it captures live audio data and shows the inferred class id.
- -  Below CLI command changes mode from __Inference ---> Learn_select__.
+ -  Below CLI command changes mode from __Inference ---> Learn_select__. It also works while keyword spotting is stopped: edge learning then starts the microphone pipeline, and leaving edge learning stops it again instead of resuming inference.
 ```
 >> app el 0
 ```
@@ -1059,28 +1059,32 @@ __Learn Select mode__
 ```
 >> app el 1
 ```
- - Below CLI command cycles between novel class selection which are to be learned. class_33 **-->** class_34 **-->** class_35 **-->** class_33.
+ - Below CLI command selects the next novel class to be learned. The novel classes are the model's last `edge_learning.num_el_classes` output classes, so with the 15-class example above the selection cycles class 12 **-->** class 13 **-->** class 14 **-->** class 12. The board refuses edge learning for a model whose `num_el_classes` is 0, above 32 or above its class count, and runs it for inference only.
 ```
 >> app el 3
 ```
- - Below CLI command changes application mode from __Learn_select ---> Inference__ and the learned weights will be written to flash
+ - Below CLI command leaves edge learning and writes the learned weights to flash. Inference resumes only if it was running when edge learning began.
 ```
 >> app el 0
 ```
- - Below CLI command resets the learned weights. After this, restart the controller.
+ - Below CLI command resets the learned weights of every novel class, and their labels. There is no per-class reset: the AKD1500 holds the learned weights of the whole learning layer as one block. After this, restart the controller.
 ```
 >> app el 2
 ```
  - The previously learned weights will be lost if a reboot of the controller occur in __Learn_select mode
 
+__Class labels__
+ - Each novel class is reported under a label, `cls_<class id>` by default. The phone sets custom labels over BLE with `CMD_KWS_STATE` (see `docs/developer-guide.md`), and reads every class's state and label in the state report.
+ - Labels are stored in `/ext/kwslbl.bin`, next to the learned weights in `/ext/kwswts.bin`. Both belong to the model they were learned on: they survive a reboot, stay stored but unused while a model that cannot learn is installed, and come back when that same model is installed again. Installing a different edge learning model, or resetting the learned classes, discards them.
+
 __Learning mode__
  - Switching to learning mode is preceded with a forced delay to avoid learning button push sounds (incase learning happens through buttons)
  - Learning uses a **structured multi-utterance** flow: the user must speak the keyword **5 times**. Each utterance is captured, augmented, and fed to the on-chip learning engine before prompting for the next.
  - The sub-state machine for each utterance cycles through:
-   1. **WAITING_FOR_SPEECH** — listens for RMS energy above threshold (uses a shorter 400ms VAD timeout for tighter capture)
-   2. **CAPTURING** — records up to ~1.6s of MFCC frames into a float buffer
-   3. **PROCESSING** — speech end detected (500ms gap); generates augmented training samples and calls `fit()` for each
-   4. **COMPLETE** — all 5 utterances collected; weights are saved to flash and the system returns to inference mode
+   1. **WAITING_FOR_SPEECH**: listens for RMS energy above threshold (uses a shorter 400ms VAD timeout for tighter capture)
+   2. **CAPTURING**: records up to ~1.6s of MFCC frames into a float buffer
+   3. **PROCESSING**: speech end detected (500ms gap); generates augmented training samples and calls `fit()` for each
+   4. **COMPLETE**: all 5 utterances collected; weights are saved to flash and the system returns to learn select mode
  - If no speech is detected for 5 seconds, the system re-prompts for the current utterance
  - Minimum utterance length is ~200ms (10 MFCC frames); shorter utterances are discarded with a re-prompt
 
