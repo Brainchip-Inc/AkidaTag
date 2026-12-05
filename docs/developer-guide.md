@@ -438,7 +438,7 @@ multi-frame response. The phone always sends single frames.
 | `CMD_RESET`                             | 7      | Acknowledges, then restarts the board.                                                                                                                                                                                                                                                                                              |
 | `CMD_DEPLOY_START`                      | 8      | Starts keyword spotting and acknowledges with `8:170`. Detections then arrive as `8:<keyword>,<confidence>`, an edge learning class under its label. During edge learning it ends edge learning first, keeping what was learned.                                                                                                    |
 | `CMD_STREAM_START`                      | 9      | Starts the microphone envelope stream: binary notifications, one per 60 ms of audio, with the header `'B'`, `0x0C`, a 16-bit sequence number and a 16-bit sample count, then 32 (min, max) pairs; a 32-sample decimated form is sent when the link cannot carry the full one.                                                       |
-| `CMD_DEPLOY_STOP`                       | 10     | Stops keyword spotting, acknowledges with `10:170`. During edge learning it leaves edge learning on, and keyword spotting then stays stopped when edge learning ends.                                                                                                                                                               |
+| `CMD_DEPLOY_STOP`                       | 10     | Stops keyword spotting, acknowledges with `10:170`. During edge learning it ends edge learning first, keeping what was learned, and keyword spotting stays stopped.                                                                                                                                                                 |
 | `CMD_STREAM_STOP`                       | 11     | Stops the stream, acknowledges with `11:170`.                                                                                                                                                                                                                                                                                       |
 | `CMD_CURRENT_START`, `CMD_CURRENT_STOP` | 13, 14 | Stream and stop the current-monitor readings (AkidaTag board only).                                                                                                                                                                                                                                                                 |
 | `CMD_KWS_STATE`                         | 15     | `15:GET` returns the keyword spotting state report, which the board also sends by itself whenever the state changes; `15:LABEL:<index>:<text>` sets an edge learning class label. Described below.                                                                                                                                  |
@@ -461,8 +461,8 @@ frame per edge learning class, or a single frame when the model has none:
 ```
 
 - `inference` is 1 while keyword inference runs, and always 0 during edge learning.
-- `edge` is 0 when edge learning is off, 1 while a class is being chosen, and 2 while the
-  selected class learns.
+- `edge` is 0 when edge learning is off, and always when the loaded model cannot learn, 1 while
+  a class is being chosen, and 2 while the selected class learns.
 - `selected` is the 0-based index of the class the next learning session trains.
 - `count` is the number of edge learning classes, the model's last `num_el_classes` output
   classes, or 0 when the loaded model cannot learn. A model declaring more than 32 is run for
@@ -501,7 +501,7 @@ values are button presses to the firmware's state machine, not instructions:
 1 to 3 mean nothing outside class selection, except that 1 or 3 during learning ends the session
 early, keeping what it learned. The ATT write response only means the board received the
 command; the state report shows what it did. A command is ignored with a log line when the
-loaded model cannot learn.
+loaded model cannot learn, except that 0 still turns edge learning off if it is on.
 
 **Firmware update** uses the standard MCUmgr SMP service with the image, OS and statistics
 groups, so `smpmgr`, nRF Connect for Mobile and BrainChip Connect all work.

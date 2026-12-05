@@ -16,7 +16,8 @@
  * @brief Hand a user input to the edge learning state machine.
  *
  * Shared by the BLE command characteristic and the `app el` shell command.
- * Rejected, with a log line, when the loaded model cannot learn.
+ * Rejected, with a log line, when the loaded model cannot learn, except that
+ * 0 still ends edge learning when it is on.
  *
  * @param value Input code: 0 toggles edge learning, which also works while the
  *              application is stopped and resumes inference on exit only if

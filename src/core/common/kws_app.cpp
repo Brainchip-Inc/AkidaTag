@@ -131,7 +131,8 @@ static uint32_t cur_kws_edge_state = STATE_STOPPED;
 static uint32_t edge_first_class = 0;
 /** Edge learning class selected for learning, counted from edge_first_class */
 static uint32_t edge_selected_class = 0;
-/** Whether inference resumes when edge learning ends: it was running as edge learning began */
+/** Whether inference resumes when edge learning ends: it was running as edge learning began,
+ *  unless a deploy command ending it asked otherwise */
 static bool resume_inference_after_learning = false;
 
 static bool is_kws_inference_started = false;
@@ -819,9 +820,12 @@ extern "C" bool kws_app_edge_learning_supported(void) {
 extern "C" void kws_app_get_state(kws_app_state_t* state) {
     const uint32_t edge_state = cur_kws_edge_state;
     state->inference_running = (edge_state == STATE_INFERENCE);
-    state->edge_mode = (edge_state == STATE_LEARN_SELECT) ? KWS_EDGE_SELECTING
-                       : (edge_state == STATE_LEARNING)   ? KWS_EDGE_LEARNING
-                                                          : KWS_EDGE_OFF;
+    state->edge_mode = KWS_EDGE_OFF;
+    if (is_el_model && edge_state == STATE_LEARN_SELECT) {
+        state->edge_mode = KWS_EDGE_SELECTING;
+    } else if (is_el_model && edge_state == STATE_LEARNING) {
+        state->edge_mode = KWS_EDGE_LEARNING;
+    }
 
     k_mutex_lock(&learned_weights_lock, K_FOREVER);
     const bool can_learn = is_el_model && saved_learn_weights_ptr;
@@ -993,15 +997,32 @@ static void leave_edge_learning(void) {
             resume_inference_after_learning ? "resumed" : "stopped");
 }
 
-extern "C" int kws_app_set_inference(bool run) {
+/* True while edge learning is on, choosing a class or learning one. */
+static bool in_edge_learning(void) {
     const uint32_t state = cur_kws_edge_state;
-    if (state != STATE_LEARN_SELECT && state != STATE_LEARNING) {
+    return state == STATE_LEARN_SELECT || state == STATE_LEARNING;
+}
+
+/* End edge learning, if it is on, as turning it off does, keeping what was
+ * learned. With a model that cannot learn there is nothing to keep and only
+ * the state changes, so leaving is never refused. */
+static void end_edge_learning(void) {
+    if (!in_edge_learning()) {
+        return;
+    }
+    if (is_el_model) {
+        kws_edge_state[cur_kws_edge_state].on_user_input(USER_INPUT_LP(0));
+    } else {
+        leave_edge_learning();
+    }
+}
+
+extern "C" int kws_app_set_inference(bool run) {
+    if (!in_edge_learning()) {
         return run ? kws_app_start() : kws_app_stop();
     }
     resume_inference_after_learning = run;
-    if (run) {
-        edge_learning_cmd_process(USER_INPUT_LP(0));
-    }
+    end_edge_learning();
     return 0;
 }
 
@@ -2730,11 +2751,14 @@ static int cmd_app(const struct shell* shell, size_t argc, char** argv) {
 }
 void edge_learning_cmd_process(uint8_t value) {
     LOG_INF("cur_kws_edge_state %d", cur_kws_edge_state);
-    if (is_el_model == 0) {
+    if (value == USER_INPUT_LP(0) && in_edge_learning()) {
+        end_edge_learning();
+    } else if (is_el_model) {
+        kws_edge_state[cur_kws_edge_state].on_user_input(value);
+    } else {
         LOG_ERR(" illegal request, this is not an edge learning model");
         return;
     }
-    kws_edge_state[cur_kws_edge_state].on_user_input(value);
     kws_state_report();
 }
 

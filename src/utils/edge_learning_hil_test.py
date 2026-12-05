@@ -460,6 +460,17 @@ async def check_learning_session(link):
     return await expect_state(link, "session: inference resumed", inference=1, edge=0)
 
 
+async def check_stop_ends_edge_learning(link):
+    """Toggle edge learning on, then stop the application: both end together."""
+    if not await command_and_stay_alive(link, EDGE_TOGGLE, "stop: toggle on"):
+        return False
+    await link.send_nus_command(CMD_DEPLOY_STOP)
+    if not await link.expect_command_ack(CMD_DEPLOY_STOP):
+        print("FAIL: CMD_DEPLOY_STOP was not acknowledged")
+        return False
+    return await expect_state(link, "stop ends edge learning", inference=0, edge=0)
+
+
 async def run(args):
     """Run every phase against the board and return the per-phase results."""
     device = await find_board(args.device_name)
@@ -476,6 +487,7 @@ async def run(args):
         results["toggle cycles"] = await check_toggle_cycles(link, args.cycles)
         results["toggle burst"] = await check_toggle_burst(link, args.burst)
         results["learning session"] = await check_learning_session(link)
+        results["stop ends edge learning"] = await check_stop_ends_edge_learning(link)
     finally:
         await link.disconnect()
     return results
