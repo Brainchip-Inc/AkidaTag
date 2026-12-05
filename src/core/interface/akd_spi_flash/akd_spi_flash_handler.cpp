@@ -9,6 +9,7 @@ extern "C" {
 
 #include <akd1500/akd1500_spi_driver.h>
 #include <hardware_device_impl.h>
+#include <zephyr/devicetree.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
@@ -16,6 +17,19 @@ extern "C" {
 #include "io_objects.h"
 #include "nrf_spi.h"
 LOG_MODULE_REGISTER(akd_spi_flash, LOG_LEVEL_DBG);
+
+#define AKD_FLASH_NODE DT_NODELABEL(akd_flash)
+
+#define JEDEC_MANUFACTURER_WINBOND (0xEF)
+
+/* Clock cycles between the address and the data of the AKD1500's quad I/O fast
+ * read (0xEB). Winbond parts take 2 mode and 4 dummy cycles; Micron parts, and a
+ * node that declares no JEDEC ID, keep the 10 dummy cycles of a Micron part. */
+#define AKD_FLASH_QUAD_READ_WAIT_CYCLES                                                         \
+    (COND_CODE_1(                                                                               \
+        DT_NODE_HAS_PROP(AKD_FLASH_NODE, jedec_id),                                             \
+        ((DT_PROP_BY_IDX(AKD_FLASH_NODE, jedec_id, 0) == JEDEC_MANUFACTURER_WINBOND) ? 6 : 10), \
+        (10)))
 
 #ifndef CONFIG_AKD_CORE_CLOCK_HZ
 #define CONFIG_AKD_CORE_CLOCK_HZ 400000000
@@ -416,7 +430,7 @@ void init_akd_1500_spi_flash() {
     akd1500.write(0xfcf20010, rw_data.ucdata, 4);
     rw_data.uint_data = 8;
     akd1500.write(0xfcf20014, rw_data.ucdata, 4); /* BAUD */
-    rw_data.uint_data = 0x08100200 | 1 << 20 | 10 << 11 | 6 << 2 | 1;
+    rw_data.uint_data = 0x08100200 | 1 << 20 | AKD_FLASH_QUAD_READ_WAIT_CYCLES << 11 | 6 << 2 | 1;
     akd1500.write(0xfcf200f4, rw_data.ucdata, 4);
     rw_data.uint_data = 0;
     akd1500.write(0xfcf200f8, rw_data.ucdata, 4);
