@@ -145,7 +145,8 @@ static void on_imu_sample(const struct imu_sample* sample) {
 }
 
 /**
- * @brief Start the IMU stream into an empty window. Caller holds state_lock.
+ * @brief Start the IMU stream into an empty window, and show fall detection as
+ *        running inference on the LED. Caller holds state_lock.
  *
  * @return 0, or the IMU error.
  */
@@ -157,18 +158,20 @@ static int start_capture(void) {
         rc = imu_stream_start(on_imu_sample);
     }
     capturing = (rc == 0);
+    led_set_inference(LED_INFERENCE_FALL, capturing);
     smoothed_probability = 0.0f;
     return rc;
 }
 
 /**
- * @brief Stop the IMU stream, if it runs, and power the IMU down. Caller holds
- *        state_lock.
+ * @brief Stop the IMU stream, if it runs, power the IMU down, and clear fall
+ *        detection's running inference on the LED. Caller holds state_lock.
  */
 static void stop_capture(void) {
     if (capturing) {
         imu_stream_stop();
         capturing = false;
+        led_set_inference(LED_INFERENCE_FALL, false);
     }
 }
 
