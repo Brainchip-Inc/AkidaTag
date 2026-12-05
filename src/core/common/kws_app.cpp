@@ -1098,12 +1098,20 @@ static bool stored_weights_fit_model(ssize_t read, uint32_t size) {
  * ones stored without a model are deleted. Returns true when weights were
  * loaded. */
 static bool read_learn_weights_from_flash(void) {
+    /* Nothing learned yet is a normal state, and fs_open() would log it as an error. */
+    struct fs_dirent entry;
+    if (fs_stat(LEARN_WEIGHTS_FILE_NAME, &entry) == -ENOENT) {
+        LOG_INF("No saved learn weights");
+        return false;
+    }
+
     const uint32_t size = saved_learn_weights_ptr->total_saved_learn_weights_size;
     struct fs_file_t file;
     fs_file_t_init(&file);
 
-    if (fs_open(&file, LEARN_WEIGHTS_FILE_NAME, FS_O_READ) != 0) {
-        LOG_ERR("read_learn_weights_from_flash: saved learn weights file open failed ");
+    const int ret = fs_open(&file, LEARN_WEIGHTS_FILE_NAME, FS_O_READ);
+    if (ret != 0) {
+        LOG_ERR("read_learn_weights_from_flash: saved learn weights file open failed (%d)", ret);
         return false;
     }
     const ssize_t read = fs_read(&file, (uint8_t*)saved_learn_weights_ptr, size);
