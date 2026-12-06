@@ -643,11 +643,15 @@ static uint8_t start_transfer(uint8_t type, uint32_t total_length) {
         }
         /* The first sector erase makes any stored record a lie about what is in
          * flash, so drop it now. An abandoned transfer then leaves "no model",
-         * which the boot path handles, rather than a record that fails its CRC. */
-        int rc = fs_unlink(dyn_data_path);
-        if (rc != 0 && rc != -ENOENT) {
-            LOG_ERR("Could not remove stale data meta '%s' (err %d)\n", dyn_data_path, rc);
-            return STATUS_ERR_FLASH;
+         * which the boot path handles, rather than a record that fails its CRC.
+         * fs_unlink() logs an error for a missing file, so check it exists. */
+        struct fs_dirent entry;
+        if (fs_stat(dyn_data_path, &entry) == 0) {
+            int rc = fs_unlink(dyn_data_path);
+            if (rc != 0 && rc != -ENOENT) {
+                LOG_ERR("Could not remove stale data meta '%s' (err %d)\n", dyn_data_path, rc);
+                return STATUS_ERR_FLASH;
+            }
         }
     }
 
