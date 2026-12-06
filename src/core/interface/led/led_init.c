@@ -174,13 +174,14 @@ static void show_ble_link(uint32_t tick) {
 /**
  * @brief Show the LED state on the RGB LED.
  *
- * - NORMAL_APP, BLE_CONNECTED : Yellow while inference runs, otherwise off
+ * - NORMAL_APP, BLE_CONNECTED : Yellow while a use case reports inference, otherwise off
  * - MODEL_RECEIVING           : Blue fast blink
  * - FLASH_WRITE               : Blue
  * - UPDATE_SUCCESS            : Green flashes 3 times, then the runtime state
  * - UPDATE_FAILED             : Red fast blink
  * - LEARN_SPEAK_NOW           : Red, prompting the user to speak
- * - DETECTED                  : Green for LED_DETECTED_HOLD_MS, then the runtime state
+ * - DETECTED                  : Green for LED_DETECTED_HOLD_MS while a use case reports
+ *                               inference, then the runtime state
  *
  * @param state Current LED state.
  * @param tick Current LED tick.
@@ -215,7 +216,7 @@ static void show_state_on_rgb(led_state_t state, uint32_t tick) {
             break;
 
         case LED_STATE_DETECTED:
-            if (ms_in_state() < LED_DETECTED_HOLD_MS) {
+            if (atomic_get(&inference_running) != 0 && ms_in_state() < LED_DETECTED_HOLD_MS) {
                 show_rgb(false, true, false);
             } else {
                 end_timed_state(LED_STATE_DETECTED);

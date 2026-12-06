@@ -55,9 +55,10 @@ The API is declared in `src/include/led/led_init.h`, so any application can use 
 
 The LED state is stored using atomic variables to ensure thread-safe access, and
 the LED thread updates the LED patterns from these values. The BLE services report
-the connection and advertising. Keyword spotting reports inference whenever its
-pipeline enters or leaves inference, and fall detection while it classifies IMU
-windows.
+the connection and advertising. Keyword spotting reports inference while it runs
+inference that someone started from the phone or the console: it also runs from
+boot, and the RGB LED shows neither that inference nor its detections. Fall
+detection reports inference while it classifies IMU windows.
 
 **Note:**  
 `CMAKE_EXTRA_ARGS+=(-DCONFIG_DK_BOARD=n)` disables the onboard LED.
@@ -110,13 +111,13 @@ the state.
 
 | State           | RGB LED |
 |-----------------|---------|
-| NORMAL_APP / BLE_CONNECTED | Yellow while keyword spotting or fall detection runs inference, otherwise off |
+| NORMAL_APP / BLE_CONNECTED | Yellow while keyword spotting or fall detection, started from the phone or the console, runs inference; otherwise off, including after boot |
 | MODEL_RECEIVING | Blue fast blink |
 | FLASH_WRITE / FLASH FULL_ERASE | Blue |
 | UPDATE_SUCCESS  | Green flashes 3 times, then the runtime state |
 | UPDATE_FAILED   | Red fast blink |
 | LEARN_SPEAK_NOW | Red during each "speak now" prompt window of edge learning, as on revision 1 |
-| DETECTED        | Green for 3 seconds (`LED_DETECTED_HOLD_MS`) on a keyword or a fall, then back to the runtime state |
+| DETECTED        | Green for 3 seconds (`LED_DETECTED_HOLD_MS`) on a keyword or a fall while the RGB LED shows inference, then back to the runtime state; nothing otherwise |
 
 ### PDM MIC 
 This application uses the DMIC (PDM microphone) interface with PDM_CLK on P1.9 and PDM_DIN on P1.10.

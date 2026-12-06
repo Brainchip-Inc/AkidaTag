@@ -138,7 +138,9 @@ void led_set_advertising(bool advertising);
  * @brief Notify the LED subsystem whether a use case is running inference.
  *
  * A board with an RGB LED shows solid yellow while any use case runs inference
- * and no other state is showing. Other boards ignore this.
+ * and no other state is showing, and shows LED_STATE_DETECTED as green only
+ * then. A use case that runs before anyone starts it, as keyword spotting does
+ * from boot, reports nothing until then. Other boards ignore this.
  *
  * @param use_case The use case reporting.
  * @param running true while it runs inference, false once it stops.
