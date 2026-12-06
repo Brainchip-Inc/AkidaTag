@@ -103,7 +103,7 @@ All characteristic UUIDs are `f000aaXX-0451-4000-b000-000000000000`.
 | `aa02` | Status        | Notify (+ CCCD)             | 14 bytes, §6                   | **changed** |
 | `aa03` | Control       | Write                       | `u8 opcode` + operands, §5     | **new** (UUID was allocated, never implemented) |
 | `aa04` | File size     | —                           | —                              | **removed**, folded into `aa03 START` |
-| `aa05` | App index     | Write                       | `u8`                           | unchanged |
+| `aa05` | App index     | Write                       | `u8`                           | ignored, §4 |
 | `aa06` | CRC32         | Write                       | `u32` LE                       | unchanged |
 | `aa07` | Transfer type | —                           | —                              | **removed**, folded into `aa03 START` |
 | `aa08` | Input shape   | Write                       | 1..3 x `u32` LE                | unchanged |
@@ -144,8 +144,8 @@ connection.
 
 | Characteristic | Value |
 |---|---|
-| `aa05` | app index, `0` (the only slot today) |
-| `aa0e` | model name, e.g. `/model_meta/kws` or `kws`; the device takes the text after the last `/` |
+| `aa05` | app index, ignored; write `0` for older firmware |
+| `aa0e` | model name, e.g. `/model_meta/kws` or `kws`; the device takes the text after the last `/`, and the name selects the storage slot |
 | `aa0b` | total length of info + data, in bytes, the value that goes into the stored header |
 | `aa08` | input shape |
 | `aa09` | output shape |
@@ -165,6 +165,10 @@ computed, and the transfer will be rejected with `ERR_INTEGRITY`.
 
 **Step 2. INFO transfer.** `START(INFO, n)` where `n` is the size of the
 `*_program_info.bin` file, then the bytes, then `DONE`. See §8.1 for what is stored.
+An accepted `START(INFO)` first stops whatever use case runs and waits for inferences
+in flight: the transfer reuses the buffer that holds the running model's program info,
+and the AKD1500's flash. Nothing runs again until the install, or until the phone starts
+a use case.
 
 **Step 3.** The host writes `aa06` again, now with the CRC32 of the whole
 `*_program_data.bin` file (§7.1).
@@ -175,7 +179,9 @@ computed, and the transfer will be rejected with `ERR_INTEGRITY`.
 **Step 5. Installation.** After sending `DONE` for the DATA transfer, the device
 programs the AKD1500 with the new model and runs a test inference, then sends one
 further notification: `READY` if the model loaded and inferred, `ERR_PROGRAM` if it did
-not. This takes a few seconds.
+not. This takes a few seconds. After a `kws` install keyword spotting runs if it was
+running when the transfer started, or if this is the first keyword model since boot;
+after a `fall` install nothing runs until the phone starts a use case.
 
 `DONE` and `READY` mean different things and the app must not conflate them. `DONE` is
 "the file arrived and is safely stored"; `READY` is "the model is running on this
@@ -221,6 +227,8 @@ START is refused with `ERR_PARAM` if
 - type is INFO and `total_length` > 2,300 (`MAX_MODEL_INFO_SIZE`); or
 - type is DATA and the flash address from `aa0a` is not a multiple of 4,096; or
 - type is DATA and `flash_address + total_length` exceeds 16,777,216; or
+- type is DATA and that region overlaps the program data of the model stored in the other
+  slot; or
 - the transfer type byte is neither 0 nor 1.
 
 and with `ERR_STATE` if type is DATA and §4.1 is not satisfied.
@@ -431,8 +439,8 @@ LittleFS files and answers `DONE`:
 - `/ext/<name>_model_hdr` — the 128-byte `model_meta_t`
 - `/ext/<name>_model_info` — the raw `*_program_info.bin` bytes
 
-`<name>` comes from `aa0e` and must be one the firmware knows; today the only one is
-`kws`. An unknown name is rejected at `START(INFO)` with `ERR_PARAM`.
+`<name>` comes from `aa0e` and must be one the firmware knows: `kws` or `fall`, each with
+its own slot. An unknown name is rejected at `START(INFO)` with `ERR_PARAM`.
 
 ### 8.2 DATA
 
@@ -487,8 +495,9 @@ the user do next.
 ### 9.1 The integrity check fails
 
 **INFO.** Nothing is written. The previously stored header and info files are still
-there, intact, describing the model the board already had. The board keeps running
-that model. The host may START again immediately.
+there, intact, describing the model the board already had. The use case that
+`START(INFO)` stopped stays stopped until the phone starts it again. The host may START
+again immediately.
 
 **DATA.** The flash holds a mixture: the blocks that arrived, and whatever was in the
 remaining sectors before. The data record `/ext/<name>_model_data_hdr` has already been
@@ -562,7 +571,8 @@ failed is the AKD1500 refusing the model, or the test inference after it.
 
 The device state is **a complete, valid, stored model that this board cannot run.** The
 record is deliberately left in place, for two reasons: a transient failure then fixes
-itself at the next boot, because the boot path programs from exactly the same record;
+itself at the next boot, because the boot path programs from exactly the same record
+(for a `fall` model, the next start of fall detection does);
 and a permanent failure is no worse off, because the board has no working model either
 way.
 

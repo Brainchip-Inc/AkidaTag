@@ -22,11 +22,12 @@ int kws_app_init(void);
 
 /* Start the KWS inference pipeline. Triggers the DMIC, resets smoothing /
  * DC-filter state, sets cur_kws_edge_state = STATE_INFERENCE, and notifies
- * kws_config so parameter setters will bounce the DMIC again.
+ * kws_config so parameter setters will bounce the DMIC again. After
+ * kws_app_release(), first programs the stored model onto the AKD1500 again.
  *
- * Idempotent: no-op if already running. Safe to call only *after*
- * start_dmic_audio_proc() has run once at boot (which configures the DMIC
- * and creates the capture / process threads). Returns 0 on success. */
+ * Idempotent: no-op if already running. Returns 0 on success, -ENOENT when no
+ * model is stored, -EIO when it cannot be programmed, or the error from
+ * starting the DMIC. */
 int kws_app_start(void);
 
 /* Stop the KWS inference pipeline. Halts the DMIC (drains the buffer queue),
@@ -39,6 +40,21 @@ int kws_app_stop(void);
 
 /* True when the pipeline is currently running. */
 bool kws_app_is_running(void);
+
+/* Stop keyword spotting and give up the AKD1500 so another use case can
+ * program its own model: ends edge learning, keeping what was learned, stops
+ * the pipeline, waits for inferences in flight and removes the asynchronous
+ * completion thread and interrupt. The next kws_app_start() programs the
+ * keyword model again. Returns true when the pipeline was running, after edge
+ * learning ended. */
+bool kws_app_release(void);
+
+/* Install the keyword model just stored over BLE: program it, run one test
+ * inference on the compiled sample, and start the pipeline when start_after is
+ * true or this is the first keyword model since boot. The caller has called
+ * kws_app_release(). Returns 0, -ENOENT when no model is stored, or -EIO when
+ * it cannot be programmed or the test inference fails. */
+int kws_app_install(bool start_after);
 
 /* Start or stop keyword inference for the phone's deploy commands. While edge
  * learning is on, either one ends it first, keeping what was learned, then

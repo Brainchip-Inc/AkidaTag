@@ -229,18 +229,6 @@ FINAL_BLOCK_TIMEOUT_S = 30.0
 INSTALL_TIMEOUT_S = 60.0
 
 
-def detect_app_index(bin_path):
-    filename = os.path.basename(bin_path).lower()
-
-    if "kws" in filename:
-        return 0
-    else:
-        raise ValueError(
-            f"Unknown model type in file '{filename}'. "
-            f"Expected filename to contain 'kws'."
-        )
-
-
 class TransferStatus:
     """One status notification from the device, as specified for aa02."""
 
@@ -519,13 +507,6 @@ async def send_file(
     Returns:
         True when both transfers, and the install, succeeded.
     """
-    source_file = filepath or info_path
-    try:
-        app_index = detect_app_index(source_file)
-    except ValueError as exc:
-        print(exc)
-        sys.exit(1)
-
     paths_for_len = [p for p in [info_path, filepath] if p and Path(p).exists()]
     total_length = sum(Path(p).stat().st_size for p in paths_for_len)
 
@@ -552,10 +533,8 @@ async def send_file(
         print(f"Connected to {address}")
         await client.start_notify(STATUS_CHAR_UUID, handle_status)
 
-        await client.write_gatt_char(
-            APP_CHAR_UUID, app_index.to_bytes(1, byteorder="little"), response=True
-        )
-        print(f"Sent APP index ({app_index})")
+        # The model name on aa0e selects the slot; aa05 is kept for older firmware.
+        await client.write_gatt_char(APP_CHAR_UUID, bytes([0]), response=True)
 
         print(f"\n--- Sending model info: {Path(info_path).name} ---")
         await send_session_metadata(

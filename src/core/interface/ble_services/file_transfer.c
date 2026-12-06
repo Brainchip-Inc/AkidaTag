@@ -203,25 +203,33 @@ static uint32_t meta_unknown_class = 0;
 static uint32_t meta_inference_mode = 0;
 static char meta_fs_name[MAX_FS_NAME_LEN] = {0};
 
-extern int infer(int app_index_l);
-
 /* In-RAM metadata, populated when an INFO transfer completes. */
 static model_meta_t current_meta;
 
-/* LittleFS file 1: model_meta_t header struct (app 0 = KWS/EL) */
-static const char* meta_hdr_paths[] = {
-    "/ext/kws_model_hdr",
+/* LittleFS file 1: model_meta_t header struct */
+static const char* meta_hdr_paths[MODEL_SLOT_COUNT] = {
+    [MODEL_SLOT_KWS] = "/ext/kws_model_hdr",
+    [MODEL_SLOT_FALL] = "/ext/fall_model_hdr",
 };
 
 /* LittleFS file 2: raw program_info binary */
-static const char* model_info_paths[] = {
-    "/ext/kws_model_info",
+static const char* model_info_paths[MODEL_SLOT_COUNT] = {
+    [MODEL_SLOT_KWS] = "/ext/kws_model_info",
+    [MODEL_SLOT_FALL] = "/ext/fall_model_info",
 };
 
 /* LittleFS file 3: model_data_meta_t (CRC, length, first bytes) */
-static const char* model_data_meta_paths[] = {
-    "/ext/kws_model_data_hdr",
+static const char* model_data_meta_paths[MODEL_SLOT_COUNT] = {
+    [MODEL_SLOT_KWS] = "/ext/kws_model_data_hdr",
+    [MODEL_SLOT_FALL] = "/ext/fall_model_data_hdr",
 };
+
+/**
+ * @brief Tell whether a slot index names one of the model slots.
+ */
+static bool slot_is_valid(int slot) {
+    return slot >= 0 && slot < MODEL_SLOT_COUNT;
+}
 
 /* -------------------------------------------------------------------------
  * Dynamic path construction from meta_fs_name (set via FS_NAME_CHAR aa0e)
@@ -440,13 +448,9 @@ static ssize_t get_app_index(struct bt_conn* conn, const struct bt_gatt_attr* at
     if (len != 1) {
         return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
     }
-    uint8_t app_index_local = *(const uint8_t*)app;
-    if (app_index_local >= ARRAY_SIZE(meta_hdr_paths)) {
-        LOG_ERR("Illegal app index: %d\n", app_index_local);
-        return BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);
-    }
-    app_index = app_index_local;
-    LOG_INF("App index: %d\n", app_index);
+    /* Kept for hosts written for older firmware; the model name on aa0e selects
+     * the slot. */
+    LOG_INF("App index %u ignored, the model name selects the slot\n", *(const uint8_t*)app);
     return len;
 }
 
@@ -590,6 +594,34 @@ static uint32_t transfer_crc32(const uint8_t* bytes, uint32_t length) {
 }
 
 /**
+ * @brief Tell whether a flash range overlaps the program data another slot has
+ *        stored, which writing it would destroy.
+ *
+ * @param slot     Slot the range is for.
+ * @param address  First byte of the range.
+ * @param length   Length of the range in bytes.
+ * @return true when the range overlaps another slot's stored program data.
+ */
+static bool overlaps_other_slot(int slot, uint32_t address, uint32_t length) {
+    for (int other = 0; other < MODEL_SLOT_COUNT; other++) {
+        model_meta_t meta;
+        model_data_meta_t data_meta;
+
+        if (other == slot || file_transfer_read_meta_hdr_only(other, &meta) != 0 ||
+            file_transfer_load_data_meta(other, &data_meta) != 0) {
+            continue;
+        }
+        if (address < meta.flash_address + data_meta.data_length &&
+            meta.flash_address < address + length) {
+            LOG_ERR("Flash 0x%08X+%u overlaps the model stored in slot %d\n", address, length,
+                    other);
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
  * @brief Check the START parameters for a DATA transfer.
  * @return A STATUS_* code; STATUS_OK when the transfer may begin.
  */
@@ -604,6 +636,9 @@ static uint8_t validate_data_start(uint32_t total_length) {
     }
     if (total_length > (FLASH_MAX_16_MB_SIZE - meta_flash_address)) {
         LOG_ERR("DATA length %u does not fit above 0x%08X\n", total_length, meta_flash_address);
+        return STATUS_ERR_PARAM;
+    }
+    if (overlaps_other_slot(dyn_app_slot, meta_flash_address, total_length)) {
         return STATUS_ERR_PARAM;
     }
     return STATUS_OK;
@@ -636,6 +671,7 @@ static uint8_t start_transfer(uint8_t type, uint32_t total_length) {
             LOG_ERR("INFO length %u exceeds %u\n", total_length, MAX_MODEL_INFO_SIZE);
             return STATUS_ERR_PARAM;
         }
+        file_transfer_prepare_model();
     } else {
         uint8_t result = validate_data_start(total_length);
         if (result != STATUS_OK) {
@@ -839,7 +875,7 @@ static uint8_t commit_staged_block(void) {
  * is left in place on failure so a transient one fixes itself at the next boot.
  */
 static void install_transferred_model(void) {
-    if (infer(app_index) != 0) {
+    if (file_transfer_install_model(dyn_app_slot) != 0) {
         LOG_ERR("Model stored but the AKD1500 would not run it\n");
         led_set_state(LED_STATE_UPDATE_FAILED);
         send_status(STATUS_ERR_PROGRAM);
@@ -1039,7 +1075,7 @@ static bool file_is_missing(const char* path) {
  *   -1  read error or CRC mismatch – caller should use compiled defaults
  * ---------------------------------------------------------------------- */
 int file_transfer_load_meta(int app_idx, model_meta_t* meta_out) {
-    if (app_idx < 0 || app_idx > 0 || meta_out == NULL) {
+    if (!slot_is_valid(app_idx) || meta_out == NULL) {
         LOG_ERR("incorrect app_idx %d", app_idx);
         return -1;
     }
@@ -1136,7 +1172,7 @@ int file_transfer_load_meta(int app_idx, model_meta_t* meta_out) {
  * validation so the buffer is not clobbered before program_info is loaded.
  * ---------------------------------------------------------------------- */
 int file_transfer_read_meta_hdr_only(int app_idx, model_meta_t* meta_out) {
-    if (app_idx < 0 || app_idx > 0 || meta_out == NULL) {
+    if (!slot_is_valid(app_idx) || meta_out == NULL) {
         LOG_ERR("incorrect app_idx %d", app_idx);
         return -1;
     }
@@ -1172,7 +1208,7 @@ int file_transfer_read_meta_hdr_only(int app_idx, model_meta_t* meta_out) {
  * Reads the model_data_meta_t file (3rd LittleFS file) for the given slot.
  * ---------------------------------------------------------------------- */
 int file_transfer_load_data_meta(int app_idx, model_data_meta_t* dm_out) {
-    if (app_idx < 0 || app_idx > 0 || dm_out == NULL) {
+    if (!slot_is_valid(app_idx) || dm_out == NULL) {
         return -1;
     }
 
@@ -1261,7 +1297,7 @@ int file_transfer_validate_flash_data(uint32_t flash_addr, const model_data_meta
  * hardcoded path for app_idx.  Returns 0 if valid, -1 otherwise.
  * ---------------------------------------------------------------------- */
 int file_transfer_check_model_name(int app_idx, const char* model_name) {
-    if (app_idx < 0 || app_idx > 0 || model_name == NULL || model_name[0] == '\0') {
+    if (!slot_is_valid(app_idx) || model_name == NULL || model_name[0] == '\0') {
         return -1;
     }
     char constructed[80];
@@ -1272,4 +1308,12 @@ int file_transfer_check_model_name(int app_idx, const char* model_name) {
     LOG_ERR("Name check FAIL: constructed='%s' expected='%s'\n", constructed,
             meta_hdr_paths[app_idx]);
     return -1;
+}
+
+bool file_transfer_slot_has_model(int slot, model_meta_t* meta_out) {
+    model_data_meta_t data_meta;
+
+    return file_transfer_read_meta_hdr_only(slot, meta_out) == 0 &&
+           file_transfer_check_model_name(slot, meta_out->model_name) == 0 &&
+           file_transfer_load_data_meta(slot, &data_meta) == 0;
 }
