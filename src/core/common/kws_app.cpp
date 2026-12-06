@@ -401,6 +401,25 @@ static void learn_process_handler(struct k_work* work);
 static K_WORK_DELAYABLE_DEFINE(learn_speech_end_work, learn_speech_end_handler);
 static K_WORK_DEFINE(learn_process_work, learn_process_handler);
 
+/* Whether someone started keyword inference, from the phone or the console, and
+ * has not stopped it. Keyword spotting also starts by itself at boot, and the
+ * RGB LED shows its inference only once someone starts it. */
+static atomic_t kws_inference_requested;
+
+/* Report keyword inference to the LED: running in `state`, and started by
+ * someone. */
+static void show_kws_inference(uint32_t state) {
+    led_set_inference(LED_INFERENCE_KWS,
+                      state == STATE_INFERENCE && atomic_get(&kws_inference_requested));
+}
+
+/* Record that someone started or stopped keyword inference, and update the LED
+ * for a pipeline that already runs, which a start leaves as it is. */
+static void request_kws_inference(bool run) {
+    atomic_set(&kws_inference_requested, run);
+    show_kws_inference(cur_kws_edge_state);
+}
+
 /* The single writer of cur_kws_edge_state.
  *
  * The learning session's wake reference is taken per utterance in
@@ -440,7 +459,7 @@ static void kws_set_edge_state(uint32_t next) {
     }
     k_mutex_unlock(&akd_wake_owner_lock);
 
-    led_set_inference(LED_INFERENCE_KWS, next == STATE_INFERENCE);
+    show_kws_inference(next);
     if (prev != next) {
         kws_state_report();
     }
@@ -1080,6 +1099,7 @@ extern "C" void kws_app_release(void) {
 }
 
 extern "C" int kws_app_set_inference(bool run) {
+    request_kws_inference(run);
     if (!in_edge_learning()) {
         return run ? kws_app_start() : kws_app_stop();
     }
@@ -2522,11 +2542,13 @@ static int cmd_app(const struct shell* shell, size_t argc, char** argv) {
             verbose_on = atoi(argv[2]);
             LOG_INF("verbose_on = %d", verbose_on);
         } else if (!strcmp(argv[1], "stop")) {
+            request_kws_inference(false);
             kws_app_stop();
 #ifdef CONFIG_AKIDATAG_BOARD
             kws_enter_low_power();
 #endif
         } else if (!strcmp(argv[1], "start")) {
+            request_kws_inference(true);
 #ifdef CONFIG_AKIDATAG_BOARD
             kws_exit_low_power();
 #endif
