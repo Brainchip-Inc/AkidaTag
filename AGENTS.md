@@ -157,7 +157,7 @@ named `my_demo`, update the following pieces together:
    already derived from the app name.
 5. If the demo needs different model metadata, add the matching profile to
    `APP_PROFILES` in `src/utils/generate_info.py` and document its configuration
-   fields. The existing model profile is `demo_apps`; a new firmware app name
+   fields. The existing model profiles are `demo_apps` and `demo_apps_anomaly`; a new firmware app name
    does not automatically create one. Keep any wire-format change consistent
    with `docs/ble-model-transfer.md` and its consumers.
 

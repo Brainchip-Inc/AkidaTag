@@ -774,6 +774,19 @@ unknown_class: 255                               # unused by fall detection
 inference_mode: sync
 ```
 
+An anomaly detection model uses the `demo_apps_anomaly` profile. It needs only
+`anomaly_parameters`, the parameters `.npz` the anomaly export writes. The profile places the model
+at `0x301000` and appends the trailer the firmware reads to `<model_name>_program_data.bin`:
+
+```yaml
+# .env/demo_apps/anomaly.yaml
+app: demo_apps_anomaly
+model_name: anomaly                              # selects the anomaly slot on the board
+output_dir: models/anomaly
+model_url: .env/models/anomaly_model.fbz         # supply your own local .fbz file or accessible URL
+anomaly_parameters: models/anomaly_export/anomaly_parameters.npz
+```
+
 ### Step 1 – Fetch & Convert the Model
 
 `fetch_model.py --config <file>` downloads the `.fbz` named by the config's `model_url` (or falls
@@ -805,8 +818,8 @@ The config keys read here are `model_name`, `output_dir`, `model_url`, `map_mode
 `generate_info.py --config <file>` builds an **app-specific** `info.yaml` from the shapes sidecar
 written in Step 1, then packs it together with the two `.bin` files into the model bundle `.zip`
 the phone app reads. It needs **no Akida SDK**, so it can run anywhere — e.g. on the host even when
-Step 1 ran in Docker. The profile is taken from the config's `app:` key (only `demo_apps` exists
-today); it decides which fields `info.yaml` carries.
+Step 1 ran in Docker. The profile is taken from the config's `app:` key, `demo_apps` or
+`demo_apps_anomaly`; it decides which fields `info.yaml` carries.
 
 ```bash
 cd AkidaTag
