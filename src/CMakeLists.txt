@@ -73,6 +73,8 @@ target_sources(app PRIVATE
 	core/common/kws_edge_labels.c
 	core/common/model_slot.cpp
 	core/common/fall_app.cpp
+	core/common/anomaly_app.cpp
+	core/common/anomaly_core.c
 	core/interface/imu/imu.c
 )
 if(CONFIG_CAMERA_ENABLE_THREAD)
@@ -102,6 +104,8 @@ target_sources(app PRIVATE
 target_include_directories(app PRIVATE
     deps/kissfft
 )
+# The anomaly front end's float arithmetic and its order match the model's export.
+set_source_files_properties(core/common/anomaly_core.c PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 
 if(CONFIG_WDT_ENABLE)
     target_sources(app PRIVATE

@@ -29,6 +29,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#include "anomaly_app.h"
 #include "ble_services/ble_initialization.h"
 #include "ble_services/file_transfer.h"
 #include "boot_manager.h"
@@ -364,6 +365,7 @@ int main(void) {
      * model uploads. */
     kws_app_init();
     fall_app_init();
+    anomaly_app_init();
     /* Hand back the boot wake reference gpio_init() left held: the model is
      * programmed and the app is now idle until the first utterance. Released here
      * rather than left to the destructor so the moment is unchanged - main()
@@ -390,16 +392,21 @@ static bool kws_ran_before_transfer;
 
 extern "C" void file_transfer_prepare_model(void) {
     fall_app_stop();
+    anomaly_app_stop();
     kws_ran_before_transfer = kws_app_release();
 }
 
-/* Only one use case holds the AKD1500 at a time, so installing either model
- * first stops both again, in case the phone started one during the transfer. */
+/* Only one use case holds the AKD1500 at a time, so installing a model first
+ * stops the others again, in case the phone started one during the transfer. */
 extern "C" int file_transfer_install_model(int slot) {
+    fall_app_stop();
+    anomaly_app_stop();
     if (slot == MODEL_SLOT_FALL) {
         return fall_app_install();
     }
-    fall_app_stop();
+    if (slot == MODEL_SLOT_ANOMALY) {
+        return anomaly_app_install();
+    }
     bool kws_ran = kws_app_release();
     return kws_app_install(kws_ran || kws_ran_before_transfer);
 }

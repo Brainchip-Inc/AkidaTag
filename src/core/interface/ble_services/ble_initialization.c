@@ -4,6 +4,8 @@
 #include "ble_services/ble_frame.h"
 #include "ble_services/kws_state_service.h"
 
+#include "anomaly_app.h"
+#include "anomaly_core.h"
 #include "fall_app.h"
 #include "kws_app.h"
 #include "kws_config.h"
@@ -122,6 +124,10 @@ static const char fall_app_id[] = "fall";
 
 static const char fall_app_name[] = "Fall Detection";
 static const char fall_app_description[] = "Detects a fall from the accelerometer and gyroscope";
+
+static const char anomaly_app_id[] = "anomaly";
+static const char anomaly_app_name[] = "Anomaly Detection";
+static const char anomaly_app_description[] = "Flags machine sound unlike its normal running";
 
 char processor[] = "AKIDA_1500";
 char model_version[] = "v1.1.0";
@@ -602,30 +608,35 @@ static void send_app_card(const char* name, const char* card_description, uint32
 
 /**
  * @brief Send the CMD_APPS reply: the Keyword Spotting card, then the Fall
- *        Detection card when a fall model is stored.
+ *        Detection and Anomaly Detection cards whose models are stored.
  *
  * An app that does not know the fall card maps it onto the keyword card, so a
  * board without a fall model sends only the keyword card.
  */
 static void app_display(void) {
-    model_meta_t fall_meta;
+    model_meta_t stored;
 
     send_app_card(app_name, description, app_size, kws_app_id);
-    if (file_transfer_slot_has_model(MODEL_SLOT_FALL, &fall_meta)) {
-        send_app_card(fall_app_name, fall_app_description,
-                      DIV_ROUND_UP(fall_meta.total_length, 1024), fall_app_id);
+    if (file_transfer_slot_has_model(MODEL_SLOT_FALL, &stored)) {
+        send_app_card(fall_app_name, fall_app_description, DIV_ROUND_UP(stored.total_length, 1024),
+                      fall_app_id);
+    }
+    if (file_transfer_slot_has_model(MODEL_SLOT_ANOMALY, &stored)) {
+        send_app_card(anomaly_app_name, anomaly_app_description,
+                      DIV_ROUND_UP(stored.total_length, 1024), anomaly_app_id);
     }
 }
 
 /**
- * @brief Tell whether a command payload names the Fall Detection card.
+ * @brief Tell whether a command payload names a card.
  *
  * @param payload  Payload such as "fall" or "fall,1", or NULL.
+ * @param app_id   The card's application id.
  */
-static bool names_fall_card(const char* payload) {
-    size_t len = strlen(fall_app_id);
+static bool names_card(const char* payload, const char* app_id) {
+    size_t len = strlen(app_id);
 
-    return payload != NULL && strncmp(payload, fall_app_id, len) == 0 &&
+    return payload != NULL && strncmp(payload, app_id, len) == 0 &&
            (payload[len] == '\0' || payload[len] == ',' || payload[len] == '\r');
 }
 
@@ -671,6 +682,21 @@ static void send_fall_info(void) {
 }
 
 /**
+ * @brief Send the CMD_APP_INFO reply for the Anomaly Detection card.
+ */
+static void send_anomaly_info(void) {
+    const char* const values[] = {
+        anomaly_app_name,
+        STRINGIFY(ANOMALY_ROWS) " x " STRINGIFY(ANOMALY_BANDS) " x 1",
+        STRINGIFY(ANOMALY_APP_CLASS_COUNT),
+        ANOMALY_APP_CLASS_LABELS,
+        "0",
+        anomaly_app_id,
+    };
+    send_burst(CMD_APP_INFO, values, ARRAY_SIZE(values));
+}
+
+/**
  * @brief Send "8:ERR:<reason>" for a card that could not be started.
  *
  * @param err  Error from starting it; -ENOENT means its model is not stored.
@@ -687,7 +713,7 @@ static void send_deploy_error(int err) {
 
 /**
  * @brief Start the card a CMD_DEPLOY_START payload names, stopping the other
- *        use case, and reply.
+ *        use cases, and reply.
  *
  * Starting Fall Detection is followed by its calibration state, so the phone
  * knows whether to ask for a calibration.
@@ -695,17 +721,29 @@ static void send_deploy_error(int err) {
  * @param payload  "<app_id>,1".
  */
 static void deploy_start(const char* payload) {
-    bool fall = names_fall_card(payload);
+    bool fall = names_card(payload, fall_app_id);
+    bool anomaly = names_card(payload, anomaly_app_id);
     int err;
 
+    if (!fall) {
+        fall_app_stop();
+    }
+    if (!anomaly) {
+        anomaly_app_stop();
+    }
     if (fall) {
         err = fall_app_start();
+    } else if (anomaly) {
+        err = anomaly_app_start();
     } else {
-        fall_app_stop();
         err = kws_app_set_inference(true);
     }
     if (err) {
-        LOG_ERR("%s not started (err %d)", fall ? fall_app_id : kws_app_id, err);
+        LOG_ERR("%s not started (err %d)",
+                fall      ? fall_app_id
+                : anomaly ? anomaly_app_id
+                          : kws_app_id,
+                err);
         send_deploy_error(err);
         return;
     }
@@ -946,8 +984,10 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
             break;
         case CMD_APP_INFO:
             LOG_INF("APP INFO command received\n");
-            if (names_fall_card(frame.payload)) {
+            if (names_card(frame.payload, fall_app_id)) {
                 send_fall_info();
+            } else if (names_card(frame.payload, anomaly_app_id)) {
+                send_anomaly_info();
             } else {
                 send_kws_info();
             }
@@ -969,8 +1009,10 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
         case CMD_DEPLOY_STOP:
             LOG_INF("DEPLOY STOP command received\n");
             event_flag = FLAG_DISABLE;
-            if (names_fall_card(frame.payload)) {
+            if (names_card(frame.payload, fall_app_id)) {
                 fall_app_stop();
+            } else if (names_card(frame.payload, anomaly_app_id)) {
+                anomaly_app_stop();
             } else {
                 kws_app_set_inference(false);
             }
@@ -1158,6 +1200,7 @@ static void disconnected_ble(struct bt_conn* conn, uint8_t reason) {
     atomic_clear(&fast_link_users);
     event_flag = FLAG_DISABLE;
     fall_app_stop();
+    anomaly_app_stop();
 #ifdef CONFIG_AKIDATAG_BOARD
     battery_service_on_disconnect();
 #endif
