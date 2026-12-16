@@ -275,7 +275,6 @@ union _data {
 };
 
 uint32_t flash_offsets[] = {AKD_FLASH_OFFSET, AKD_FLASH_OFFSET + AKD_MODEL_OFFSET};
-int app_index = -1;
 
 /**
  * @brief Reads and prints the AKIDA device ID.

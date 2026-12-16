@@ -4,6 +4,7 @@
 #include "ble_services/ble_frame.h"
 #include "ble_services/kws_state_service.h"
 
+#include "fall_app.h"
 #include "kws_app.h"
 #include "kws_config.h"
 #include "led_init.h"
@@ -114,6 +115,13 @@ static const char device_firmware[] = "1.2.3";
 static const char app_name[] = "Keyword Spotting";
 char description[244] = "Voice-activated wake word detection using microphone input";
 uint16_t app_size = 128;
+
+/* Application ids the phone names cards by, in CMD_APP_INFO and deploy payloads. */
+static const char kws_app_id[] = "keyword";
+static const char fall_app_id[] = "fall";
+
+static const char fall_app_name[] = "Fall Detection";
+static const char fall_app_description[] = "Detects a fall from the accelerometer and gyroscope";
 
 char processor[] = "AKIDA_1500";
 char model_version[] = "v1.1.0";
@@ -546,156 +554,165 @@ static void send_ack(uint8_t ack_code, command_type_t cmd) {
         LOG_INF(" ACK Sent successfully\n");
     }
 }
+
+void send_imu_calibration(bool calibrated) {
+    send_ack(calibrated ? 1 : 0, CMD_IMU_CALIBRATE);
+}
+
 /**
- * @brief Sends application display information over the communication
- * interface.
+ * @brief Send values as one multi-frame burst, one "<cmd>:<value>," frame each.
  *
- * This function prepares and sends formatted frames containing application
- * display metadata such as application name, description, and application size.
- *
- * The information is formatted into data payloads (`data_part`), then wrapped
- * into transmission frames (`frame`) following the defined protocol format:
- *
- *     FRAME_TYPE,FRAME_INDEX,DATA_LENGTH,DATA
- *
- * Frames are transmitted sequentially using the send_frame() function.
- *
- * Frame Structure:
- * - Frame 1: MF-START - Application name
- * - Frame 2: MF-MID  - Application description
- * - Frame 3: MF-LAST - Application size
- *
- * @note All application information values are retrieved from the info.yaml
- *       configuration at runtime.
- *
- * @retval None
+ * @param cmd     Command the burst answers.
+ * @param values  Values in frame order, none containing ','.
+ * @param count   Number of values, at least two.
  */
-static void app_display(void) {
-    char frame[FRAME_BUFFER_SIZE];
-    char data_part[DATA_PART_SIZE];
-    int err;
-    uint8_t frame_index = 0;
+static void send_burst(command_type_t cmd, const char* const values[], int count) {
+    for (int i = 0; i < count; i++) {
+        char data_part[DATA_PART_SIZE];
+        char frame[FRAME_BUFFER_SIZE];
+        int frame_type = FRAME_MF_MID;
+        if (i == 0) {
+            frame_type = FRAME_MF_START;
+        } else if (i == count - 1) {
+            frame_type = FRAME_MF_LAST;
+        }
+        int data_len = snprintf(data_part, sizeof(data_part), "%d:%s,\r", cmd, values[i]);
 
-    LOG_INF("SENDING DEVICE INFO (MULTI)      \n");
-
-    /* Frame 1: MF-START - app_name */
-    int data_len = snprintf(data_part, sizeof(data_part), "%d:%s,\r", CMD_APPS, app_name);
-    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_MF_START, frame_index, data_len, data_part);
-    LOG_INF("  Frame %d: data=\"%s\" (len=%d)\n", frame_index + 1, data_part, data_len);
-    err = send_frame(frame);
-    if (err) {
-        LOG_ERR("Failed to send frame %d (err %d)", frame_index + 1, err);
-        return;
-    }
-    frame_index++;
-
-    /* Frame 2: MF-MID - description */
-    data_len = snprintf(data_part, sizeof(data_part), "%d:%s,\r", CMD_APPS, description);
-    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_MF_MID, frame_index, data_len, data_part);
-    LOG_INF("  Frame %d: data=\"%s\" (len=%d)\n", frame_index + 1, data_part, data_len);
-    err = send_frame(frame);
-    if (err) {
-        LOG_ERR("Failed to send frame %d (err %d)", frame_index + 1, err);
-        return;
-    }
-    frame_index++;
-
-    /* Frame 3: MF-LAST - app_size */
-    data_len = snprintf(data_part, sizeof(data_part), "%d:%d,\r", CMD_APPS, app_size);
-    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_MF_LAST, frame_index, data_len, data_part);
-    LOG_INF("  Frame %d: data=\"%s\" (len=%d)\n", frame_index + 1, data_part, data_len);
-    err = send_frame(frame);
-    if (err) {
-        LOG_ERR("Failed to send frame %d (err %d)", frame_index + 1, err);
-        return;
+        snprintf(frame, sizeof(frame), "%d,%d,%d,%s", frame_type, i, data_len, data_part);
+        int err = send_frame(frame);
+        if (err) {
+            LOG_ERR("Failed to send frame %d of command %d (err %d)", i + 1, cmd, err);
+            return;
+        }
     }
 }
+
 /**
- * @brief Sends application information over the communication interface.
- *
- * Emits a multi-frame CMD_APP_INFO burst containing model metadata and the
- * trained keyword list. Frames follow the protocol format:
- *
- *     FRAME_TYPE,FRAME_INDEX,DATA_LENGTH,DATA
- *
- * Frame Structure:
- * - Frame 1: MF-START - Model name ("DS_CNN")
- * - Frame 2: MF-MID   - Input shape ("X x Y x Z")
- * - Frame 3: MF-MID   - Number of user-visible classes
- * - Frame 4: MF-MID   - Keyword list, ';'-delimited (kws_new_tags[0..9])
- * - Frame 5: MF-LAST  - 1 if the loaded model supports edge learning, else 0
- *
- * @retval None
+ * @brief Send one card of the CMD_APPS reply: name, description, model size in
+ *        KB and application id.
  */
-static void app_info(void) {
-    char frame[FRAME_BUFFER_SIZE];
+static void send_app_card(const char* name, const char* card_description, uint32_t size_kb,
+                          const char* app_id) {
+    char size[12];
+
+    snprintf(size, sizeof(size), "%u", size_kb);
+    const char* const values[] = {name, card_description, size, app_id};
+    send_burst(CMD_APPS, values, ARRAY_SIZE(values));
+}
+
+/**
+ * @brief Send the CMD_APPS reply: the Keyword Spotting card, then the Fall
+ *        Detection card when a fall model is stored.
+ *
+ * An app that does not know the fall card maps it onto the keyword card, so a
+ * board without a fall model sends only the keyword card.
+ */
+static void app_display(void) {
+    model_meta_t fall_meta;
+
+    send_app_card(app_name, description, app_size, kws_app_id);
+    if (file_transfer_slot_has_model(MODEL_SLOT_FALL, &fall_meta)) {
+        send_app_card(fall_app_name, fall_app_description,
+                      DIV_ROUND_UP(fall_meta.total_length, 1024), fall_app_id);
+    }
+}
+
+/**
+ * @brief Tell whether a command payload names the Fall Detection card.
+ *
+ * @param payload  Payload such as "fall" or "fall,1", or NULL.
+ */
+static bool names_fall_card(const char* payload) {
+    size_t len = strlen(fall_app_id);
+
+    return payload != NULL && strncmp(payload, fall_app_id, len) == 0 &&
+           (payload[len] == '\0' || payload[len] == ',' || payload[len] == '\r');
+}
+
+/**
+ * @brief Send the CMD_APP_INFO reply for the Keyword Spotting card: model name,
+ *        input shape, class count, keywords, edge learning support and
+ *        application id.
+ */
+static void send_kws_info(void) {
+    char shape[40];
+    char keywords[DATA_PART_SIZE];
+    int off = 0;
+
+    snprintf(shape, sizeof(shape), "%u x %u x %u", kws_meta.input_shape[0], kws_meta.input_shape[1],
+             kws_meta.input_shape[2]);
+    /* The ten trained keywords; silence, unknown and the edge learning slots
+     * follow them in kws_new_tags[]. */
+    for (int i = 0; i < 10 && off < (int)sizeof(keywords); i++) {
+        off +=
+            snprintf(keywords + off, sizeof(keywords) - off, "%s%s", i ? ";" : "", kws_new_tags[i]);
+    }
+    /* 12 classes: the ten keywords, silence and unknown. */
+    const char* const values[] = {
+        "DS_CNN", shape, "12", keywords, kws_app_edge_learning_supported() ? "1" : "0", kws_app_id,
+    };
+    send_burst(CMD_APP_INFO, values, ARRAY_SIZE(values));
+}
+
+/**
+ * @brief Send the CMD_APP_INFO reply for the Fall Detection card, in the same
+ *        shape as the keyword one.
+ */
+static void send_fall_info(void) {
+    const char* const values[] = {
+        "DS_CNN",
+        STRINGIFY(FALL_APP_WINDOW_LEN) " x " STRINGIFY(FALL_APP_FEATURES) " x 1",
+        STRINGIFY(FALL_APP_CLASS_COUNT),
+        FALL_APP_CLASS_LABELS,
+        "0",
+        fall_app_id,
+    };
+    send_burst(CMD_APP_INFO, values, ARRAY_SIZE(values));
+}
+
+/**
+ * @brief Send "8:ERR:<reason>" for a card that could not be started.
+ *
+ * @param err  Error from starting it; -ENOENT means its model is not stored.
+ */
+static void send_deploy_error(int err) {
     char data_part[DATA_PART_SIZE];
+    char frame[FRAME_BUFFER_SIZE];
+    int data_len = snprintf(data_part, sizeof(data_part), "%d:ERR:%s\r", CMD_DEPLOY_START,
+                            err == -ENOENT ? "no_model" : "failed");
+
+    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_SINGLE, 0, data_len, data_part);
+    send_frame(frame);
+}
+
+/**
+ * @brief Start the card a CMD_DEPLOY_START payload names, stopping the other
+ *        use case, and reply.
+ *
+ * Starting Fall Detection is followed by its calibration state, so the phone
+ * knows whether to ask for a calibration.
+ *
+ * @param payload  "<app_id>,1".
+ */
+static void deploy_start(const char* payload) {
+    bool fall = names_fall_card(payload);
     int err;
-    uint8_t frame_index = 0;
 
-    LOG_INF("SENDING DEVICE INFO (MULTI)      \n");
-
-    /* Frame 1: MF-START - model name */
-    int data_len = snprintf(data_part, sizeof(data_part), "%d:%s,\r", CMD_APP_INFO, "DS_CNN");
-    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_MF_START, frame_index, data_len, data_part);
-    LOG_INF("  Frame %d: data=\"%s\" (len=%d)\n", frame_index + 1, data_part, data_len);
-    err = send_frame(frame);
+    if (fall) {
+        err = fall_app_start();
+    } else {
+        fall_app_stop();
+        err = kws_app_set_inference(true);
+    }
     if (err) {
-        LOG_ERR("Failed to send frame %d (err %d)", frame_index + 1, err);
+        LOG_ERR("%s not started (err %d)", fall ? fall_app_id : kws_app_id, err);
+        send_deploy_error(err);
         return;
     }
-    frame_index++;
-
-    /* Frame 2: MF-MID - input shape */
-    data_len = snprintf(data_part, sizeof(data_part), "%d:%d x %d x %d,\r", CMD_APP_INFO,
-                        kws_meta.input_shape[0], kws_meta.input_shape[1], kws_meta.input_shape[2]);
-    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_MF_MID, frame_index, data_len, data_part);
-    LOG_INF("  Frame %d: data=\"%s\" (len=%d)\n", frame_index + 1, data_part, data_len);
-    err = send_frame(frame);
-    if (err) {
-        LOG_ERR("Failed to send frame %d (err %d)", frame_index + 1, err);
-        return;
-    }
-    frame_index++;
-
-    /* Frame 3: MF-MID - number of user-visible classes (10 keywords + silence +
-     * unknown, excluding the 3 edge-learning slots in kws_new_tags[]). */
-    data_len = snprintf(data_part, sizeof(data_part), "%d:%d,\r", CMD_APP_INFO, 12);
-    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_MF_MID, frame_index, data_len, data_part);
-    LOG_INF("  Frame %d: data=\"%s\" (len=%d)\n", frame_index + 1, data_part, data_len);
-    err = send_frame(frame);
-    if (err) {
-        LOG_ERR("Failed to send frame %d (err %d)", frame_index + 1, err);
-        return;
-    }
-    frame_index++;
-
-    /* Frame 4: MF-MID - keyword list "kw0;kw1;...;kw9" from kws_new_tags[0..9]
-     */
-    int off = snprintf(data_part, sizeof(data_part), "%d:", CMD_APP_INFO);
-    for (int i = 0; i < 10 && off < (int)sizeof(data_part); i++) {
-        off += snprintf(data_part + off, sizeof(data_part) - off, "%s%s", kws_new_tags[i],
-                        (i == 9) ? ",\r" : ";");
-    }
-    data_len = off;
-    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_MF_MID, frame_index, data_len, data_part);
-    LOG_INF("  Frame %d: data=\"%s\" (len=%d)\n", frame_index + 1, data_part, data_len);
-    err = send_frame(frame);
-    if (err) {
-        LOG_ERR("Failed to send frame %d (err %d)", frame_index + 1, err);
-        return;
-    }
-    frame_index++;
-
-    /* Frame 5: MF-LAST - edge learning support of the loaded model */
-    data_len = snprintf(data_part, sizeof(data_part), "%d:%d,\r", CMD_APP_INFO,
-                        kws_app_edge_learning_supported() ? 1 : 0);
-    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_MF_LAST, frame_index, data_len, data_part);
-    LOG_INF("  Frame %d: data=\"%s\" (len=%d)\n", frame_index + 1, data_part, data_len);
-    err = send_frame(frame);
-    if (err) {
-        LOG_ERR("Failed to send frame %d (err %d)", frame_index + 1, err);
-        return;
+    event_flag = FLAG_ENABLE;
+    send_ack(ACK_DONE, CMD_DEPLOY_START);
+    if (fall) {
+        send_imu_calibration(fall_app_is_calibrated());
     }
 }
 
@@ -725,7 +742,7 @@ static void get_device_id(void) {
 
 /* Emit the 6-frame CMD_CONFIG snapshot burst — shared by GET and post-RESET
  * replies. Matches the multi-frame style used by send_device_info_response()
- * / app_info(): MF_START, four MF_MID, MF_LAST, one param per frame. */
+ * / send_burst(): MF_START, four MF_MID, MF_LAST, one param per frame. */
 static void send_config_response(void) {
     char frame[FRAME_BUFFER_SIZE];
     char data_part[DATA_PART_SIZE];
@@ -929,7 +946,11 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
             break;
         case CMD_APP_INFO:
             LOG_INF("APP INFO command received\n");
-            app_info();
+            if (names_fall_card(frame.payload)) {
+                send_fall_info();
+            } else {
+                send_kws_info();
+            }
             break;
         case CMD_CONFIG:
             LOG_INF("CONFIG command received\n");
@@ -937,9 +958,7 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
             break;
         case CMD_DEPLOY_START:
             LOG_INF("DEPLOY START command received\n");
-            kws_app_set_inference(true);
-            event_flag = FLAG_ENABLE;
-            send_ack(ACK_DONE, CMD_DEPLOY_START);
+            deploy_start(frame.payload);
             break;
         case CMD_STREAM_START:
             LOG_INF("STREAM START command received\n");
@@ -950,7 +969,11 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
         case CMD_DEPLOY_STOP:
             LOG_INF("DEPLOY STOP command received\n");
             event_flag = FLAG_DISABLE;
-            kws_app_set_inference(false);
+            if (names_fall_card(frame.payload)) {
+                fall_app_stop();
+            } else {
+                kws_app_set_inference(false);
+            }
             send_ack(ACK_DONE, CMD_DEPLOY_STOP);
             break;
         case CMD_STREAM_STOP:
@@ -974,6 +997,10 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
         case CMD_KWS_STATE:
             LOG_INF("KWS STATE command received\n");
             kws_state_handle_command(frame.payload);
+            break;
+        case CMD_IMU_CALIBRATE:
+            LOG_INF("IMU CALIBRATE command received\n");
+            fall_app_calibrate();
             break;
         case CMD_RESET:
             LOG_INF("RESET command received\n");
@@ -1130,6 +1157,7 @@ static void disconnected_ble(struct bt_conn* conn, uint8_t reason) {
     pdm_stream_flag = FLAG_DISABLE;
     atomic_clear(&fast_link_users);
     event_flag = FLAG_DISABLE;
+    fall_app_stop();
 #ifdef CONFIG_AKIDATAG_BOARD
     battery_service_on_disconnect();
 #endif

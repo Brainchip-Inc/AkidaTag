@@ -30,9 +30,10 @@ extern "C" {
 #include "kws_app.h"
 #include "kws_config.h"
 #include "kws_edge_labels.h"
+#include "model_slot.h"
 /* gpio.h guards its own AkidaTag-only contents and provides no-op inlines for the
  * rest (akd_wake_get / akd_wake_put / akd_wake_count), so it is included for
- * both boards. infer() takes wake references unguarded. */
+ * both boards. kws_app_install() takes wake references unguarded. */
 #include "gpio/gpio.h"
 #ifdef CONFIG_AKIDATAG_BOARD
 #include "current_ic/current_ic.h"
@@ -45,11 +46,6 @@ extern "C" {
 // Extern variables for audio processor configuration
 extern int rms_threshold;
 extern int speech_active_time_ms;
-
-extern "C" {
-int file_transfer_load_meta(int app_idx, model_meta_t* meta_out);
-int infer(int app_index_l);
-}
 
 LOG_MODULE_REGISTER(kws_app, LOG_LEVEL_INF);
 
@@ -340,6 +336,24 @@ static void akd_async_wake_reap_stranded(void) {
     }
 }
 
+/* Wait, at most AKD_ASYNC_FETCH_TIMEOUT_MS, until akd_async_thread has fetched
+ * every inference handed to akida_enqueue(), so none is still running on the
+ * AKD1500 when another model is programmed. */
+static void akd_async_wait_fetched(void) {
+    const int64_t deadline = k_uptime_get() + AKD_ASYNC_FETCH_TIMEOUT_MS;
+
+    while (k_uptime_get() < deadline) {
+        k_mutex_lock(&akd_wake_owner_lock, K_FOREVER);
+        const unsigned int outstanding = akd_async_wake_tracked + akd_async_wake_untracked;
+        k_mutex_unlock(&akd_wake_owner_lock);
+        if (outstanding == 0) {
+            return;
+        }
+        k_msleep(5);
+    }
+    LOG_WRN("async inferences still unfetched after %d ms", AKD_ASYNC_FETCH_TIMEOUT_MS);
+}
+
 /* Reclaim every outstanding async reference regardless of deadline.
  *
  * Sound only on the teardown path. akd_async_thread is the only thing that ever
@@ -619,8 +633,6 @@ static kws_edge_state_processor kws_edge_state[STATE_COUNT] = {
 
 static const uint32_t dims[] = {SPECTROGRAM_COUNT, SPECTROGRAM_RES, 1};
 
-const unsigned char* inputs[] = {kws_inputs};
-
 uint32_t g_num_classes = 0;
 uint32_t g_num_neurons_per_class = 1;
 uint32_t g_num_edge_learn_classes = 0;
@@ -637,7 +649,13 @@ model_data_meta_t kws_data_meta;
 
 extern "C" void reset_spectrogram_index(void);
 
-static bool kws_model_present = false;
+/* True while the AKD1500 holds the keyword model with keyword spotting's
+ * inference mode set up; kws_app_release() hands it to another use case. */
+static bool kws_owns_akida = false;
+
+/* Held across each keyword inference call, so kws_app_release() can wait for
+ * the one in progress. */
+static K_MUTEX_DEFINE(kws_inference_lock);
 
 /**
  * @brief Function to switch operation mode of application.
@@ -795,7 +813,19 @@ static int start_pipeline(uint32_t state) {
     return 0;
 }
 
+void akida_init(int mode);
+static int program_kws_model(void);
+static void start_kws_model(void);
+
 extern "C" int kws_app_start(void) {
+    if (!kws_owns_akida) {
+        AkdWakeScope akd_wake;
+        int rc = program_kws_model();
+        if (rc != 0) {
+            return rc;
+        }
+        start_kws_model();
+    }
     return start_pipeline(STATE_INFERENCE);
 }
 
@@ -1032,6 +1062,24 @@ static void end_edge_learning_for_install(void) {
     k_work_cancel_sync(&akd_learn_fetch_work, &sync);
 }
 
+extern "C" bool kws_app_release(void) {
+    end_edge_learning_for_install();
+    bool was_running = kws_app_running;
+    kws_app_stop();
+
+    /* Wait for an inference the audio thread is running, and refuse the next. */
+    k_mutex_lock(&kws_inference_lock, K_FOREVER);
+    kws_owns_akida = false;
+    k_mutex_unlock(&kws_inference_lock);
+#ifdef CONFIG_AKIDATAG_BOARD
+    akd_async_wait_fetched();
+#endif
+    /* Its completion thread would hand another model's results to keyword
+     * post-processing. */
+    akida_init(DEFAULT_API_SELECTION_SYNC);
+    return was_running;
+}
+
 extern "C" int kws_app_set_inference(bool run) {
     if (!in_edge_learning()) {
         return run ? kws_app_start() : kws_app_stop();
@@ -1173,10 +1221,11 @@ static int setup_edge_learning(model_identity model) {
 }
 
 /* Prepare `model`, the model just programmed, and, the first time a model is
- * programmed, start the inference pipeline. Runs on every model install, at
- * boot and over BLE, so an edge learning model installed after another model
- * is set up too. A model whose edge learning cannot be set up still runs
- * inference, and reports that it cannot learn. */
+ * programmed, start the inference pipeline. Runs every time the keyword model
+ * is programmed, at boot, on an install and when keyword spotting takes the
+ * AKD1500 back, so an edge learning model installed after another model is set
+ * up too. A model whose edge learning cannot be set up still runs inference,
+ * and reports that it cannot learn. */
 static void initiate_kws_inference(uint8_t is_el_model_l, model_identity model) {
     if (is_el_model_l && setup_edge_learning(model) != SUCCESS) {
         is_el_model = 0;
@@ -1195,9 +1244,6 @@ static void initiate_kws_inference(uint8_t is_el_model_l, model_identity model) 
     kws_app_running = true;
     is_kws_inference_started = true;
 }
-/* Defined later in this file; forward-declared so update_model_params() can
- * apply the inference mode carried in the model metadata. */
-void akida_init(int mode);
 
 static int update_model_params(model_meta_t kws_meta) {
     g_input_size = kws_meta.input_shape[0] * kws_meta.input_shape[1] * kws_meta.input_shape[2];
@@ -1436,106 +1482,45 @@ void akida_init(int mode) {
 #endif
 }
 
+/* Program the stored keyword spotting model and set up what depends on it,
+ * without starting the pipeline. The caller holds a wake reference. Returns 0,
+ * -ENOENT when no model is stored, or -EIO. */
+static int program_kws_model(void) {
+    int rc = model_slot_program(MODEL_SLOT_KWS, &kws_meta, &kws_data_meta, &is_el_model);
+    if (rc != 0) {
+        return rc;
+    }
+    if (update_model_params(kws_meta) != SUCCESS ||
+        check_model_compatibility(is_el_model, kws_meta) != SUCCESS) {
+        return -EIO;
+    }
+    kws_owns_akida = true;
+    LOG_INF("keyword model: %u bytes, %u classes", kws_meta.total_length, g_num_classes);
+    return 0;
+}
+
+/* Set up edge learning for the model just programmed and, the first time a
+ * model is programmed, start the pipeline. The caller holds a wake reference. */
+static void start_kws_model(void) {
+    initiate_kws_inference(is_el_model, {kws_meta.model_info_hdr_crc32, kws_data_meta.data_crc32});
+}
+
 extern "C" int kws_app_init(void) {
 #ifdef CONFIG_AKIDATAG_BOARD
     akida_init(DEFAULT_API_SELECTION_ASYNC);
 #else
     akida_init(DEFAULT_API_SELECTION_SYNC);
 #endif
-    /* Load model metadata from LittleFS (written there by a previous BLE upload).
-     * The metadata contains the flash address and program_info binary so we do
-     * not need to rely on compile-time flash_offsets[] or hardcoded program_info
-     * arrays.
-     *
-     * Boot validation sequence:
-     *   1. Read header only (no model_transfer_buffer usage) to get flash_address.
-     *   2. Load model_data meta (3rd file): CRC, first 4 bytes, length, name.
-     *   3. Validate model_name against expected slot (whitelist check).
-     *   4. Full SPI flash CRC validation (overwrites model_transfer_buffer).
-     *   5. Reload full meta + program_info into model_transfer_buffer.
-     *   6. Program Akida.
-     */
-
-    /* Step 1: read header struct only to get flash_address */
-    int hdr_ret = file_transfer_read_meta_hdr_only(0, &kws_meta);
-    if (hdr_ret == 1) {
-        LOG_INF("No stored model, waiting for a model upload");
+    AkdWakeScope akd_wake;
+    int rc = program_kws_model();
+    if (rc == -ENOENT) {
+        LOG_INF("No stored keyword model, waiting for a model upload");
         return -1;
     }
-    if (hdr_ret != 0) {
-        LOG_ERR("Metadata header unavailable (err %d)", hdr_ret);
+    if (rc != 0) {
         return -1;
     }
-    uint32_t kws_flash_addr = kws_meta.flash_address;
-
-    /* Step 3: validate model name from the header (model_meta_t.model_name) */
-    if (file_transfer_check_model_name(0, kws_meta.model_name) != 0) {
-        LOG_ERR("Model name mismatch: stored='%s', expected for slot 1='kws'", kws_meta.model_name);
-        kws_model_present = false;
-        return -1;
-    }
-    LOG_INF("Model name: stored='%s', ", kws_meta.model_name);
-    /* Step 2&4: load data meta and validate flash contents */
-    int dm_ret = file_transfer_load_data_meta(0, &kws_data_meta);
-    if (dm_ret == 0) {
-        /* Step 4: full SPI flash CRC validation. Routing is not set here: the
-         * validation reads through spi_flash_read_helper_func(), whose FlashClaim
-         * routes the S2M feedthrough and holds a wake reference per chunk. */
-        int val_ret = file_transfer_validate_flash_data(kws_flash_addr, &kws_data_meta);
-        if (val_ret != 0) {
-            LOG_ERR("Model data validation FAILED will not program Akida");
-            kws_model_present = false;
-            return -1;
-        }
-    } else {
-        LOG_ERR("model_data file is not present and returning");
-        return -1;
-    }
-
-    /* Step 5: reload full meta + program_info into model_transfer_buffer.
-     * This is necessary because file_transfer_validate_flash_data() may have
-     * overwritten model_transfer_buffer during the CRC read loop. */
-    int meta_ret = file_transfer_load_meta(0, &kws_meta);
-    if (meta_ret != 0) {
-        LOG_ERR("Metadata reload failed (err %d)", meta_ret);
-        return -1;
-    }
-
-    /* Step 6: program Akida */
-    LOG_INF("Model data found at 0x%08X", kws_flash_addr);
-    akida_toggle_clock_counter(true);
-    LOG_INF("Programming model info into AKD1500");
-
-    /* Use the CONFIG-DMA counter for programming (the HRC/event counter read by
-     * akida_get_clock_counter() is idle during programming -> would show 0).
-     * Read the absolute value after programming: it latches this model's
-     * config-DMA cycle count (~2.1M), Akida-internal / host-clock-independent. */
-    uint64_t start_time = time_ms();
-
-    akida_program_flash(model_transfer_buffer, (int)kws_meta.info_data_len, kws_meta.flash_address,
-                        &is_el_model);
-
-    uint32_t prog_time = (uint32_t)(time_ms() - start_time);
-    uint32_t delta_cycle = akida_get_config_clock_counter();
-    uint32_t dma_time = delta_cycle / AKIDA_FREQUENCY_MHZ;
-    LOG_INF("Model program: %u config-dma cycles, %u us dma, %u ms cpu (SPI %u Hz)", delta_cycle,
-            dma_time, prog_time, akd_spi_get_frequency());
-
-    akida_batch_size(1, true);
-    kws_model_present = true;
-    if (update_model_params(kws_meta) != SUCCESS) {
-        kws_model_present = false;
-        return -1;
-    }
-
-    if (check_model_compatibility(is_el_model, kws_meta) != SUCCESS) {
-        return -1;
-    }
-
-    initiate_kws_inference(is_el_model, {kws_meta.model_info_hdr_crc32, kws_data_meta.data_crc32});
-
-    LOG_INF("data to check : model_size %d, class %d ",
-            kws_meta.info_data_len + kws_data_meta.data_length, g_num_classes);
+    start_kws_model();
     return 0;
 }
 
@@ -1688,7 +1673,9 @@ static void kws_post_processing(uint32_t dma_time, uint32_t inf_time) {
     return;
 }
 
-static int32_t inference_on_mfcc_output(uint8_t* input, uint32_t* input_shape) {
+/* Run one keyword inference on the AKD1500: synchronously, or enqueued for
+ * akd_async_thread to fetch. Returns 0, or nonzero when it failed. */
+static int32_t predict_or_enqueue(uint8_t* input, uint32_t* input_shape) {
     int ret = 0;
 
     if (kws_api_selection == DEFAULT_API_SELECTION_SYNC) {
@@ -1745,6 +1732,13 @@ static int32_t inference_on_mfcc_output(uint8_t* input, uint32_t* input_shape) {
             }
         } while (ret);
     }
+    return ret;
+}
+
+static int32_t inference_on_mfcc_output(uint8_t* input, uint32_t* input_shape) {
+    k_mutex_lock(&kws_inference_lock, K_FOREVER);
+    int32_t ret = kws_owns_akida ? predict_or_enqueue(input, input_shape) : EFAILURE;
+    k_mutex_unlock(&kws_inference_lock);
     return ret;
 }
 
@@ -2433,153 +2427,57 @@ static void learning_on_user_input(int input_type) {
     }
 }
 
-/* function to run the inference */
-extern "C" int infer(int app_index_l) {
-    if (app_index_l > 0) {
-        LOG_ERR("Illegal model index %d", app_index_l);
-        return -1;
-    }
-    AkdWakeScope akd_wake; /* awake for programming + inference, every exit path */
-    end_edge_learning_for_install();
-
-    /* [bench] app end-to-end starts here (whole infer() call). */
-    uint64_t bench_t0 = time_ms();
-    uint32_t validate_ms = 0, program_ms = 0, prog_cfg_cycles = 0;
-
-    /* Step 1: read header only to get flash_address without touching
-     * model_transfer_buffer */
-    model_meta_t infer_meta;
-    int hdr_ret = file_transfer_read_meta_hdr_only(app_index_l, &infer_meta);
-    if (hdr_ret != 0) {
-        LOG_ERR("Metadata header unavailable (err %d)", hdr_ret);
-        return -1;
-    }
-    uint32_t use_flash_addr = infer_meta.flash_address;
-
-    /* Step 3: validate model name from the header (model_meta_t.model_name) */
-    if (file_transfer_check_model_name(app_index_l, infer_meta.model_name) != 0) {
-        LOG_ERR("Model name mismatch for slot %d: '%s'", app_index_l, infer_meta.model_name);
-        return -1;
-    }
-
-    /* Step 2&4: load data meta and validate flash contents */
-    model_data_meta_t infer_data_meta;
-    int dm_ret = file_transfer_load_data_meta(app_index_l, &infer_data_meta);
-    if (dm_ret == 0) {
-        /* Step 4: full SPI flash CRC validation (part of "model loading"). Routing
-         * is owned per chunk by the FlashClaim inside spi_flash_read_helper_func(),
-         * not by this caller. */
-        uint64_t t_val0 = time_ms();
-        int val_ret = file_transfer_validate_flash_data(use_flash_addr, &infer_data_meta);
-        validate_ms = (uint32_t)(time_ms() - t_val0);
-        if (val_ret != 0) {
-            LOG_ERR("Flash data validation FAILED for slot %d", app_index_l);
-            return -1;
-        }
-    } else {
-        /* Legacy fallback: 4-byte check only */
-        LOG_ERR("No data meta file (err %d) ", dm_ret);
-        return -1;
-    }
-
-    /* Step 5: reload full meta + program_info into model_transfer_buffer.
-     * file_transfer_validate_flash_data() may have overwritten it. */
-    int meta_ret = file_transfer_load_meta(app_index_l, &infer_meta);
-    if (meta_ret != 0) {
-        LOG_ERR("Metadata reload failed (err %d)", meta_ret);
-        return -1;
-    }
-    if (update_model_params(infer_meta) != SUCCESS) {
-        return -1;
-    }
-
-    /* Step 6: program Akida (model loading). Time it with the CONFIG-DMA counter
-     * + wall clock (the wall time is what shrinks as the host SPI clock rises). */
-    akida_toggle_clock_counter(true);
-    uint64_t t_prog0 = time_ms();
-    akida_program_flash(model_transfer_buffer, (int)infer_meta.info_data_len,
-                        infer_meta.flash_address, &is_el_model);
-    program_ms = (uint32_t)(time_ms() - t_prog0);
-    /* Absolute config-DMA counter (it latches the model's config-DMA cycle count
-     * ~2.1M; a before/after delta reads as noise because it does not advance on a
-     * same-model re-program). This count is Akida-internal, host-clock-independent. */
-    prog_cfg_cycles = akida_get_config_clock_counter();
-
-    akida_batch_size(1, true);
-    app_index = app_index_l;
-
-    if (check_model_compatibility(is_el_model, infer_meta) != SUCCESS) {
-        return -1;
-    }
-
-    /* clock counter already enabled before programming above */
-
-    uint32_t s_dma_cycls = 0;
-    uint64_t s_tick = 0;
-    uint64_t e_tick = 0;
-    uint32_t inf_time = 0;
-    uint32_t e_dma_cycls = 0;
-    uint32_t delta_cycle = 0;
-    int num_classes = 10;
-    int num_neurons_per_class = 1;
-
-    num_classes = g_num_classes;
-    num_neurons_per_class = g_num_neurons_per_class;
-
-    int class_id = -1;
-    uint32_t inp_shap[] = {infer_meta.input_shape[0], infer_meta.input_shape[1],
-                           infer_meta.input_shape[2]};
+/* Run one inference on the compiled keyword sample, to prove the programmed
+ * model runs, and print the timings. Returns 0, or -EIO when it fails. */
+static int run_test_inference(void) {
+    uint32_t inp_shap[] = {kws_meta.input_shape[0], kws_meta.input_shape[1],
+                           kws_meta.input_shape[2]};
 #ifdef CONFIG_AKIDATAG_BOARD
     if (kws_api_selection == DEFAULT_API_SELECTION_ASYNC) {
         akd_irq_disable();
     }
 #endif
-    s_dma_cycls = akida_get_clock_counter();
+    uint32_t s_dma_cycls = akida_get_clock_counter();
     uint32_t fwd_cyc0 = k_cycle_get_32();
-    s_tick = time_ms();
-    int ret =
-        akida_forward((uint8_t*)inputs[app_index_l], inp_shap, (uint8_t*)akida_output, akd_op_size);
-    e_tick = time_ms();
+    int ret = akida_forward((uint8_t*)kws_inputs, inp_shap, (uint8_t*)akida_output, akd_op_size);
     uint32_t fwd_wall_us = (uint32_t)k_cyc_to_us_floor64(k_cycle_get_32() - fwd_cyc0);
-    e_dma_cycls = akida_get_clock_counter();
-    delta_cycle = e_dma_cycls - s_dma_cycls;
-    inf_time = e_tick - s_tick;
-    if (ret == SUCCESS) {
-        class_id = get_inferred_class(akida_output, num_classes, num_neurons_per_class);
-    } else {
-        LOG_ERR(" inference failed ");
-        return -1;
-    }
-    if (app_index_l == 0) {  // kws
-        LOG_PRINTK("Class : %d\n", class_id);
-        LOG_PRINTK("Word : %s\n",
-                   (class_id >= 0 && class_id < kws_new_tags_count) ? kws_new_tags[class_id] : "?");
-        kws_model_present = true;
-        initiate_kws_inference(is_el_model,
-                               {infer_meta.model_info_hdr_crc32, infer_data_meta.data_crc32});
-    }
-
-    /* [bench] consolidated per-frequency breakdown for the SPI-clock sweep. */
-    uint32_t app_ms = (uint32_t)(time_ms() - bench_t0);
-    const char* word =
-        (class_id >= 0 && class_id < kws_new_tags_count) ? kws_new_tags[class_id] : "?";
-    LOG_PRINTK("[bench] SPI=%u Hz (FREQ.reg=0x%08X)\n", akd_spi_get_frequency(),
-               akd_spi_read_freq_reg());
-    LOG_PRINTK(
-        "[bench]  model-load : crc-validate=%u ms  program=%u ms  "
-        "(config-dma=%u cyc ~%u us @%d MHz)\n",
-        validate_ms, program_ms, prog_cfg_cycles, prog_cfg_cycles / AKIDA_FREQUENCY_MHZ,
-        AKIDA_FREQUENCY_MHZ);
-    LOG_PRINTK("[bench]  inference  : dma=%u cyc (%u us @%d MHz)  cpu-wall=%u us\n", delta_cycle,
-               delta_cycle / AKIDA_FREQUENCY_MHZ, AKIDA_FREQUENCY_MHZ, fwd_wall_us);
-    LOG_PRINTK("[bench]  app-e2e    : %u ms   result: class=%d word=%s\n", app_ms, class_id, word);
-
-    LOG_PRINTK("APP Inference Completed\n");
+    uint32_t delta_cycle = akida_get_clock_counter() - s_dma_cycls;
 #ifdef CONFIG_AKIDATAG_BOARD
     if (kws_api_selection == DEFAULT_API_SELECTION_ASYNC) {
         akd_irq_enable();
     }
 #endif
+    if (ret != SUCCESS) {
+        LOG_ERR(" inference failed ");
+        return -EIO;
+    }
+
+    int class_id = get_inferred_class(akida_output, g_num_classes, g_num_neurons_per_class);
+    const char* word =
+        (class_id >= 0 && class_id < kws_new_tags_count) ? kws_new_tags[class_id] : "?";
+    LOG_PRINTK("Class : %d\n", class_id);
+    LOG_PRINTK("Word : %s\n", word);
+    LOG_PRINTK("[bench] SPI=%u Hz (FREQ.reg=0x%08X)\n", akd_spi_get_frequency(),
+               akd_spi_read_freq_reg());
+    LOG_PRINTK("[bench]  inference  : dma=%u cyc (%u us @%d MHz)  cpu-wall=%u us\n", delta_cycle,
+               delta_cycle / AKIDA_FREQUENCY_MHZ, AKIDA_FREQUENCY_MHZ, fwd_wall_us);
+    LOG_PRINTK("APP Inference Completed\n");
+    return 0;
+}
+
+extern "C" int kws_app_install(bool start_after) {
+    AkdWakeScope akd_wake;
+    int rc = program_kws_model();
+    if (rc == 0) {
+        rc = run_test_inference();
+    }
+    if (rc != 0) {
+        return rc;
+    }
+    start_kws_model();
+    if (start_after) {
+        kws_app_start();
+    }
     return 0;
 }
 
@@ -2590,26 +2488,11 @@ static int cmd_infer(const struct shell* shell, size_t argc, char** argv) {
         return -EINVAL;
     }
 
-    char* string = argv[1];
-    if (!strcmp(string, "kws")) {
-        app_index = 0;
-        LOG_INF("inference kws requested, app index %d", app_index);
-    } else {
+    if (strcmp(argv[1], "kws") != 0) {
         LOG_ERR("Illegal model inference request");
         return -EINVAL;
     }
-
-    /* Pause the background continuous-KWS threads so this one-shot infer does not
-     * race the async thread on the single shared Akida device / SPI bus. */
-    bool was_running = kws_app_running;
-    if (was_running) {
-        kws_app_stop();
-    }
-    int rc = infer(app_index);
-    if (was_running) {
-        kws_app_start();
-    }
-    return rc;
+    return kws_app_install(kws_app_release());
 }
 
 #ifdef CONFIG_AKIDATAG_BOARD
@@ -2772,6 +2655,10 @@ static int cmd_app(const struct shell* shell, size_t argc, char** argv) {
 }
 void edge_learning_cmd_process(uint8_t value) {
     LOG_INF("cur_kws_edge_state %d", cur_kws_edge_state);
+    if (!kws_owns_akida) {
+        LOG_ERR("edge learning needs the keyword model on the AKD1500");
+        return;
+    }
     if (value == USER_INPUT_LP(0) && in_edge_learning()) {
         end_edge_learning();
     } else if (is_el_model) {
@@ -2803,6 +2690,10 @@ static int cmd_kws_mode(const struct shell* shell, size_t argc, char** argv) {
         return -EINVAL;
     }
 
+    if (!kws_owns_akida) {
+        shell_print(shell, "Keyword spotting does not hold the AKD1500");
+        return -EBUSY;
+    }
     if (strcmp(argv[1], "async") == 0) {
 #ifdef CONFIG_AKIDATAG_BOARD
         akida_init(DEFAULT_API_SELECTION_ASYNC);
