@@ -179,9 +179,12 @@ static void test_against_the_export(const char* golden_path, const char* trailer
     ASSERT(body_length == trailer_length - 16 && body_length >= sizeof(parameters));
     memcpy(&parameters, trailer, sizeof(parameters));
     ASSERT(parameters.embedding_length == ANOMALY_EMBEDDING_LENGTH);
-    ASSERT(body_length == sizeof(parameters) +
-                              (size_t)parameters.reference_count * ANOMALY_EMBEDDING_LENGTH +
-                              ANOMALY_ROWS * ANOMALY_BANDS + 4);
+    const size_t version_1_body_length =
+        sizeof(parameters) + (size_t)parameters.reference_count * ANOMALY_EMBEDDING_LENGTH +
+        ANOMALY_ROWS * ANOMALY_BANDS + 4;
+    /* Version 2 adds the map: 4 bytes per reference row. */
+    ASSERT(body_length == version_1_body_length ||
+           body_length == version_1_body_length + (size_t)parameters.reference_count * 4);
     ASSERT(parameters.neighbour_count <= ANOMALY_MAX_NEIGHBOURS);
     float* row_lengths = malloc(parameters.reference_count * sizeof(float));
     anomaly_detector_t detector;
