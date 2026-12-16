@@ -37,7 +37,6 @@ LOG_MODULE_REGISTER(fall_app, LOG_LEVEL_INF);
 #define FALL_IMU_ACC_FS ISM_XL_FS_8G
 #define FALL_IMU_GYRO_FS ISM_G_FS_1000DPS
 
-
 /* The feature normalization the model was trained with, in the feature order
  * ax, ay, az, |a|, gx, gy, gz, |g|, with acceleration in g and angular rate in
  * dps. */
