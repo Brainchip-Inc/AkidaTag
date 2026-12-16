@@ -6,11 +6,20 @@ int dmic_process(uint16_t* passed_buffer, uint32_t passed_size, float* p_rms_val
 int dmic_start(void);
 int dmic_init(void);
 void dmic_capture_thread(void* a, void* b, void* c);
+/* Creates the capture thread the first time; later calls do nothing. Keyword spotting and
+ * anomaly detection both call it, as either can be the first to use the microphone. */
+void dmic_capture_thread_start(void);
 void stop_dmic(void);
 /* Re-zero the DC-blocking IIR state. Intended to be called after stop_dmic()
  * and before dmic_start() when restarting the pipeline mid-run so the first
  * post-restart block doesn't carry a step transient. */
 void dmic_reset_dc_state(void);
+
+/* While set, the capture thread hands each raw block to the consumer instead of the keyword
+ * route. The consumer can still be called once just after it is cleared, so it guards its own
+ * state. */
+typedef void (*audio_block_consumer_t)(const int16_t* samples, size_t sample_count);
+void audio_set_block_consumer(audio_block_consumer_t consumer);
 
 /* Change the audio DMA block size at runtime (in ms). Must be a multiple of
  * AUDIO_BLOCK_STEP_MS and no larger than AUDIO_MAX_BLOCK_MS. Stops capture,

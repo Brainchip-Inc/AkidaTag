@@ -838,7 +838,7 @@ static int cmd_full_erase(const struct shell* shell, size_t argc, char** argv) {
     return 0;
 }
 
-/* The keyword pipeline's audio threads, created by kws_app.cpp. */
+/* The audio threads: capture from pdm_mic.c, processing from kws_app.cpp. */
 extern k_tid_t capture_tid;
 extern k_tid_t process_tid;
 
