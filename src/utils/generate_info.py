@@ -87,11 +87,11 @@ ANOMALY_MAX_REFERENCE_ROWS = 400
 TRAILER_FOOTER = struct.Struct("<4sHHII")
 
 
-def _append_anomaly_trailer(program_data_path, parameters_path):
-    """Replace any trailer on the program data with one built from the anomaly export's
-    parameters npz. The layout is the one anomaly_app.cpp reads: a body of nine float32, four
-    uint16, the int8 reference rows, the uint8 64 x 40 self test input and its float32 score,
-    then the footer "ANR1", version 1, 0, body length, CRC-32 of the body."""
+def build_anomaly_trailer(parameters_path):
+    """The trailer bytes for the anomaly export's parameters npz. The layout is the one
+    anomaly_app.cpp reads: a body of nine float32, four uint16, the int8 reference rows, the
+    uint8 64 x 40 self test input and its float32 score, then the footer "ANR1", version 1, 0,
+    body length, CRC-32 of the body."""
     import numpy  # only this profile needs numpy
 
     parameters = numpy.load(parameters_path)
@@ -120,6 +120,12 @@ def _append_anomaly_trailer(program_data_path, parameters_path):
         + self_test_input.tobytes()
         + struct.pack("<f", float(parameters["self_test_window_score"]))
     )
+    return body + TRAILER_FOOTER.pack(b"ANR1", 1, 0, len(body), zlib.crc32(body))
+
+
+def _append_anomaly_trailer(program_data_path, parameters_path):
+    """Replace any trailer on the program data with one built from the parameters npz."""
+    trailer = build_anomaly_trailer(parameters_path)
     with open(program_data_path, "rb") as f:
         program_data = f.read()
     magic, _, _, old_body_length, _ = TRAILER_FOOTER.unpack(
@@ -127,12 +133,9 @@ def _append_anomaly_trailer(program_data_path, parameters_path):
     )
     if magic == b"ANR1":  # a trailer from an earlier run
         program_data = program_data[: -TRAILER_FOOTER.size - old_body_length]
-    footer = TRAILER_FOOTER.pack(b"ANR1", 1, 0, len(body), zlib.crc32(body))
     with open(program_data_path, "wb") as f:
-        f.write(program_data + body + footer)
-    print(
-        f"Anomaly trailer of {len(body) + len(footer)} bytes appended to {program_data_path}"
-    )
+        f.write(program_data + trailer)
+    print(f"Anomaly trailer of {len(trailer)} bytes appended to {program_data_path}")
 
 
 def _build_demo_apps_anomaly(args, input_shape, output_shape, is_el):

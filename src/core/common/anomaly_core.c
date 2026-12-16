@@ -37,7 +37,9 @@ int anomaly_front_end_init(void) {
     return fft_configuration != NULL ? 0 : -ENOMEM;
 }
 
-/* Hann window, real FFT, power, triangular mel bands, log. */
+/* Hann window, real FFT, power, triangular mel bands, log.
+ * Reuse: nothing here but the constants is about anomalies. Move it to its own file, taking the
+ * frame length, band count and frequency range, when a second model needs a log-mel input. */
 static void log_mel_frame(const int16_t* samples, float* log_mel_out) {
     for (int i = 0; i < FRAME_LENGTH; i++) {
         fft_input[i] =
@@ -163,7 +165,9 @@ int anomaly_detector_init(anomaly_detector_t* detector, const anomaly_parameters
 }
 
 /* The mean cosine distance to the nearest rows over the threshold. A tie keeps the lower row.
- * False when it is not finite. */
+ * False when it is not finite.
+ * Reuse: this and the median below score any embedding against stored rows, whatever sensor it
+ * came from. Move them to their own file when a second embedding model arrives. */
 static bool score_window(anomaly_detector_t* d, const float* embedding) {
     const uint16_t neighbour_count = d->parameters.neighbour_count;
     float sum_of_squares = 0.0f;
@@ -255,14 +259,14 @@ static unsigned score_times_100(float score) {
     return score > 1.0f && rounded < 101 ? 101 : (unsigned)rounded;
 }
 
-/* "17:P,-,-,-\r", or "17:<N or A>,<median x 100>,<window x 100>,<row>;...;<row>\r". */
+/* "17:P,-,-,-\r" with the pump off, "17:E,-,-,-\r" for a window that could not be scored, or
+ * "17:<N or A>,<median x 100>,<window x 100>,<row>;...;<row>\r". */
 int anomaly_format_result(const anomaly_detector_t* detector, anomaly_state_t state, char* out,
                           size_t out_size) {
-    if (state == STATE_PUMP_OFF) {
-        return snprintf(out, out_size, "17:P,-,-,-\r");
-    }
     if (state != STATE_NORMAL && state != STATE_ANOMALY) {
-        return 0;
+        const int length =
+            snprintf(out, out_size, "17:%c,-,-,-\r", state == STATE_PUMP_OFF ? 'P' : 'E');
+        return length < (int)out_size ? length : -1;
     }
     int length =
         snprintf(out, out_size, "17:%c,%u,%u,", state == STATE_ANOMALY ? 'A' : 'N',

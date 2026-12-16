@@ -7,6 +7,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/atomic.h>
+#include <zephyr/sys/byteorder.h>
 
 #include "akida.h"
 
@@ -39,6 +40,7 @@ LOG_MODULE_REGISTER(anomaly_app, LOG_LEVEL_INF);
 #define FIXED_PART_BYTES 44
 #define SELF_TEST_BYTES (ANOMALY_ROWS * ANOMALY_BANDS + 4)
 BUILD_ASSERT(sizeof(anomaly_parameters_t) == FIXED_PART_BYTES, "the trailer's fixed part");
+BUILD_ASSERT(CMD_ANOMALY_RESULT == 17, "anomaly_core.c writes the command as 17");
 
 static const uint32_t model_input_dimensions[] = {ANOMALY_ROWS, ANOMALY_BANDS, 1};
 
@@ -67,14 +69,6 @@ static K_SEM_DEFINE(window_ready, 0, 1);
 K_THREAD_STACK_DEFINE(worker_stack, WORKER_STACK_SIZE);
 static struct k_thread worker_thread;
 
-static uint32_t little_endian(const uint8_t* bytes, int byte_count) {
-    uint32_t value = 0;
-    for (int i = byte_count - 1; i >= 0; i--) {
-        value = (value << 8) | bytes[i];
-    }
-    return value;
-}
-
 static bool parameters_are_valid(const anomaly_parameters_t* p) {
     const float* floats = &p->frame_scale_low;
     for (int i = 0; i < 9; i++) {
@@ -91,7 +85,9 @@ static bool parameters_are_valid(const anomaly_parameters_t* p) {
            anomaly_pump_gate_band_count(p) > 0;
 }
 
-/* Reads the trailer's parameters and reference rows. 0 or -EIO. */
+/* Reads the trailer's parameters and reference rows. 0 or -EIO.
+ * Reuse: finding the body from the footer suits any model that ships data after its program
+ * data. Move that part to model_slot when a second model has a trailer. */
 static int load_trailer(const model_meta_t* meta, const model_data_meta_t* data_meta) {
     if (data_meta->data_length < FOOTER_BYTES) {
         return -EIO;
@@ -99,10 +95,10 @@ static int load_trailer(const model_meta_t* meta, const model_data_meta_t* data_
     const uint32_t footer_address = meta->flash_address + data_meta->data_length - FOOTER_BYTES;
     uint8_t footer[FOOTER_BYTES];
     spi_flash_read_helper_func(footer, footer_address, FOOTER_BYTES);
-    const uint32_t version = little_endian(footer + 4, 2);
-    const uint32_t body_length = little_endian(footer + 8, 4);
+    const uint32_t version = sys_get_le16(footer + 4);
+    const uint32_t body_length = sys_get_le32(footer + 8);
     if (memcmp(footer, "ANR1", 4) != 0 || (version != 1 && version != 2) ||
-        little_endian(footer + 6, 2) != 0 || body_length < FIXED_PART_BYTES ||
+        sys_get_le16(footer + 6) != 0 || body_length < FIXED_PART_BYTES ||
         body_length > data_meta->data_length - FOOTER_BYTES) {
         LOG_ERR("anomaly model has no trailer");
         return -EIO;
@@ -130,22 +126,12 @@ static int load_trailer(const model_meta_t* meta, const model_data_meta_t* data_
 static int program_anomaly_model(void) {
     model_meta_t meta;
     model_data_meta_t data_meta;
-    uint8_t can_learn = 0;
 
     model_ready = false;
-    int rc = model_slot_program(MODEL_SLOT_ANOMALY, &meta, &data_meta, &can_learn);
+    int rc = model_slot_program_fixed_shape(MODEL_SLOT_ANOMALY, ANOMALY_ROWS, ANOMALY_BANDS,
+                                            ANOMALY_EMBEDDING_LENGTH, &meta, &data_meta);
     if (rc != 0) {
         return rc;
-    }
-    const uint32_t outputs = meta.output_shape[0] * meta.output_shape[1] * meta.output_shape[2];
-    if (meta.input_shape[0] != ANOMALY_ROWS || meta.input_shape[1] != ANOMALY_BANDS ||
-        meta.input_shape[2] != 1 || outputs != ANOMALY_EMBEDDING_LENGTH || can_learn) {
-        LOG_ERR(
-            "anomaly model takes %ux%ux%u with %u outputs; anomaly detection needs %ux%ux1 "
-            "with %u",
-            meta.input_shape[0], meta.input_shape[1], meta.input_shape[2], outputs, ANOMALY_ROWS,
-            ANOMALY_BANDS, ANOMALY_EMBEDDING_LENGTH);
-        return -EIO;
     }
     model_slot_lock();
     rc = load_trailer(&meta, &data_meta);
@@ -178,6 +164,17 @@ static void stop_listening(void) {
     running = false;
 }
 
+/* Sends a window's state to a phone that started a card. A window that could not be scored is
+ * sent too, so the phone never goes on showing an older result as the current one. */
+static void send_result(anomaly_state_t state) {
+    char data_part[64];
+
+    if (anomaly_format_result(&detector, state, data_part, sizeof(data_part)) > 0 &&
+        is_ble_connected() && event_flag) {
+        send_single_frame(data_part);
+    }
+}
+
 /* Caller holds state_lock. Embeds the window when the pump runs, decides and sends. */
 static void score_and_send_window(void) {
     static float embedding[ANOMALY_EMBEDDING_LENGTH];
@@ -189,6 +186,7 @@ static void score_and_send_window(void) {
         LOG_WRN("The AKD1500 no longer holds the anomaly model, anomaly detection stopped");
         audio_set_block_consumer(NULL);
         running = false;
+        send_result(STATE_NOT_SCORING);
         return;
     }
     if (anomaly_gate_is_open(&detector, worker_pump_gate)) {
@@ -205,15 +203,7 @@ static void score_and_send_window(void) {
         }
         model_slot_unlock();
     }
-    const anomaly_state_t state =
-        anomaly_detector_decide(&detector, worker_pump_gate, embedding_or_null);
-    char data_part[64];
-    const int data_length = anomaly_format_result(&detector, state, data_part, sizeof(data_part));
-    if (data_length > 0 && is_ble_connected() && event_flag) {
-        char frame[96];
-        snprintf(frame, sizeof(frame), "0,0,%d,%s", data_length, data_part); /* single frame */
-        send_frame(frame);
-    }
+    send_result(anomaly_detector_decide(&detector, worker_pump_gate, embedding_or_null));
 }
 
 static void worker_entry(void*, void*, void*) {

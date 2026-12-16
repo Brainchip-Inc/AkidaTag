@@ -1,6 +1,6 @@
 #ifndef ANOMALY_CORE_H
 #define ANOMALY_CORE_H
-/* Anomaly front end, scorer and result frame. Plain C, so the host tests build it. */
+/* Anomaly front end, scorer and result frame. Plain C, so tests/host builds it. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -30,6 +30,9 @@ typedef struct {
     uint16_t frame_fill, frame_count, window_fill;
 } anomaly_window_t;
 
+/* Reuse: the pump in STATE_PUMP_OFF, the pump_gate_* names and the frame's P is this demo's
+ * machine. Rename them for an idle machine of any kind before a second machine type ships: the
+ * letter is on the wire, so the phone app changes with it. */
 typedef enum { STATE_NOT_SCORING, STATE_PUMP_OFF, STATE_NORMAL, STATE_ANOMALY } anomaly_state_t;
 
 typedef struct {
@@ -56,7 +59,7 @@ bool anomaly_gate_is_open(const anomaly_detector_t* detector, float pump_gate_st
 /* The state of a window. embedding is NULL when the gate was closed or the inference failed. */
 anomaly_state_t anomaly_detector_decide(anomaly_detector_t* detector, float pump_gate_statistic,
                                         const float* embedding);
-/* The command 17 data part's length, 0 when the state sends none, or -1 when out is too small. */
+/* The command 17 data part's length, or -1 when out is too small. */
 int anomaly_format_result(const anomaly_detector_t* detector, anomaly_state_t state, char* out,
                           size_t out_size);
 

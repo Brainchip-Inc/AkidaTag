@@ -126,6 +126,28 @@ such as `models/kws/kws.zip` for the companion app. Generated model outputs belo
 under the ignored `models/` directory. Follow the transfer instructions in
 `src/README.md` to load a compatible model onto the board.
 
+## Run the host tests
+
+The anomaly front end, scorer and result frame are plain C in `src/core/common/anomaly_core.c`,
+and a host test builds and runs them with gcc on the PC. Run it inside the toolchain container,
+from the repository root. `./scripts/run.sh -d -i` opens a shell there:
+
+```sh
+sh tests/host/run.sh
+```
+
+Setting `ANOMALY_EXPORT_DIR` to an anomaly export directory adds the golden test, which compares
+the C front end and scorer with the export's windows and checks the trailer `generate_info.py`
+packs. Pass it into the container with `-e`; `run.sh` does not forward it:
+
+```sh
+docker run --rm -e ANOMALY_EXPORT_DIR=models/anomaly_export -v "$(pwd):/akidatag" -w /akidatag \
+  akidatag-ncs:v3.1.1-py3.12 sh tests/host/run.sh
+```
+
+Without it that test prints `SKIPPED`. Golden windows are recorded audio, so they and their
+converted form stay under the ignored `models/` directory. Never put them under `tests/host/`.
+
 ## Add a demo alongside the existing application
 
 Use `src/apps/demo_apps/` as the reference for an independent application, with
