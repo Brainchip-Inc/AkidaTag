@@ -364,8 +364,6 @@ int main(void) {
     /* Without a stored keyword model the board still serves fall detection and
      * model uploads. */
     kws_app_init();
-    fall_app_init();
-    anomaly_app_init();
     /* Hand back the boot wake reference gpio_init() left held: the model is
      * programmed and the app is now idle until the first utterance. Released here
      * rather than left to the destructor so the moment is unchanged - main()

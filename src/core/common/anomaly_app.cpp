@@ -1,5 +1,5 @@
-/* Audio anomaly detection. The capture thread builds 2 s windows; a worker embeds each on the
- * AKD1500, scores it and sends the result to a connected phone as command 17. */
+/* Audio anomaly detection. The capture thread builds 2 s windows; the inference thread embeds
+ * each on the AKD1500, scores it and sends the result to a connected phone as command 17. */
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
@@ -29,8 +29,6 @@ LOG_MODULE_REGISTER(anomaly_app, LOG_LEVEL_INF);
 
 #define MAX_REFERENCE_ROWS 400
 #define MICROPHONE_GAIN 0x48 /* the gain the model's training audio was recorded at */
-#define WORKER_STACK_SIZE 4096
-#define WORKER_PRIORITY 8
 
 /* The trailer ends the model's program data: body, then a 16-byte footer of "ANR1", u16 version
  * 1 or 2, u16 0, u32 body length and u32 body CRC. The body is the 44-byte fixed part, the
@@ -65,9 +63,8 @@ static float captured_pump_gate;
 static uint8_t __aligned(4) worker_input[ANOMALY_ROWS][ANOMALY_BANDS];
 static float worker_pump_gate;
 static atomic_t worker_busy;
-static K_SEM_DEFINE(window_ready, 0, 1);
-K_THREAD_STACK_DEFINE(worker_stack, WORKER_STACK_SIZE);
-static struct k_thread worker_thread;
+static void score_work_handler(struct k_work* work);
+static K_WORK_DEFINE(score_work, score_work_handler);
 
 static bool parameters_are_valid(const anomaly_parameters_t* p) {
     const float* floats = &p->frame_scale_low;
@@ -148,7 +145,7 @@ static void consume_block(const int16_t* samples, size_t sample_count) {
         if (atomic_cas(&worker_busy, 0, 1)) {
             memcpy(worker_input, captured_input, sizeof(worker_input));
             worker_pump_gate = captured_pump_gate;
-            k_sem_give(&window_ready);
+            model_slot_submit(&score_work);
         } else {
             LOG_WRN("anomaly window dropped: the last one is still being scored");
         }
@@ -206,21 +203,14 @@ static void score_and_send_window(void) {
     send_result(anomaly_detector_decide(&detector, worker_pump_gate, embedding_or_null));
 }
 
-static void worker_entry(void*, void*, void*) {
-    for (;;) {
-        k_sem_take(&window_ready, K_FOREVER);
-        k_mutex_lock(&state_lock, K_FOREVER);
-        if (running) {
-            score_and_send_window();
-        }
-        k_mutex_unlock(&state_lock);
-        atomic_clear(&worker_busy);
+static void score_work_handler(struct k_work* work) {
+    ARG_UNUSED(work);
+    k_mutex_lock(&state_lock, K_FOREVER);
+    if (running) {
+        score_and_send_window();
     }
-}
-
-extern "C" void anomaly_app_init(void) {
-    k_thread_create(&worker_thread, worker_stack, K_THREAD_STACK_SIZEOF(worker_stack), worker_entry,
-                    NULL, NULL, NULL, WORKER_PRIORITY, 0, K_NO_WAIT);
+    k_mutex_unlock(&state_lock);
+    atomic_clear(&worker_busy);
 }
 
 extern "C" int anomaly_app_start(void) {

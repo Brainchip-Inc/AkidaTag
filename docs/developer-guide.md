@@ -338,8 +338,7 @@ the watchdog, initialises the board's GPIOs, button, power rails and battery mon
 the LED thread, confirms the running image to MCUboot, loads the persisted keyword spotting
 parameters, brings up the model transfer service and Bluetooth, initialises the AKD1500 and its
 flash, mounts LittleFS, starts the battery and current-monitor threads, calls `kws_app_init()`
-to load and program the stored keyword model and `fall_app_init()` to set up fall detection,
-and starts the IMU thread. If no keyword model is stored, or it fails a check, the board carries
+to load and program the stored keyword model, and starts the IMU thread. If no keyword model is stored, or it fails a check, the board carries
 on with no model loaded, and fall detection and model uploads still work.
 
 The AKD1500 holds one model at a time. Each use case has its own storage slot, and

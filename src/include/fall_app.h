@@ -17,11 +17,6 @@ extern "C" {
 #define FALL_APP_CLASS_LABELS "no_fall;fall"
 
 /**
- * @brief Set up fall detection. Programs nothing; call once at boot.
- */
-void fall_app_init(void);
-
-/**
  * @brief Start fall detection.
  *
  * Releases the AKD1500 from keyword spotting, programs the stored fall model

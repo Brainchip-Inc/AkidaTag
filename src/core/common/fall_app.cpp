@@ -37,8 +37,6 @@ LOG_MODULE_REGISTER(fall_app, LOG_LEVEL_INF);
 #define FALL_IMU_ACC_FS ISM_XL_FS_8G
 #define FALL_IMU_GYRO_FS ISM_G_FS_1000DPS
 
-#define FALL_QUEUE_STACK_SIZE 4096
-#define FALL_QUEUE_PRIORITY 7
 
 /* The feature normalization the model was trained with, in the feature order
  * ax, ay, az, |a|, gx, gy, gz, |g|, with acceleration in g and angular rate in
@@ -82,9 +80,6 @@ static uint32_t falls_detected;
 static float last_probability;
 static float smoothed_probability;
 
-K_THREAD_STACK_DEFINE(fall_queue_stack, FALL_QUEUE_STACK_SIZE);
-static struct k_work_q fall_queue;
-
 static void inference_handler(struct k_work* work);
 static void calibration_handler(struct k_work* work);
 static K_WORK_DEFINE(inference_work, inference_handler);
@@ -116,7 +111,7 @@ static void submit_window(void) {
     size_t older = FALL_APP_WINDOW_LEN - window_next;
     memcpy(input[0], window[window_next], older * sizeof(window[0]));
     memcpy(input[older], window[0], window_next * sizeof(window[0]));
-    k_work_submit_to_queue(&fall_queue, &inference_work);
+    model_slot_submit(&inference_work);
 }
 
 /**
@@ -296,13 +291,6 @@ static void calibration_handler(struct k_work* work) {
     }
 }
 
-extern "C" void fall_app_init(void) {
-    const struct k_work_queue_config config = {.name = "fall_app"};
-
-    k_work_queue_start(&fall_queue, fall_queue_stack, K_THREAD_STACK_SIZEOF(fall_queue_stack),
-                       FALL_QUEUE_PRIORITY, &config);
-}
-
 extern "C" int fall_app_start(void) {
     int rc = 0;
 
@@ -347,7 +335,7 @@ extern "C" bool fall_app_is_running(void) {
 }
 
 extern "C" void fall_app_calibrate(void) {
-    k_work_submit_to_queue(&fall_queue, &calibration_work);
+    model_slot_submit(&calibration_work);
 }
 
 extern "C" bool fall_app_is_calibrated(void) {

@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 
@@ -15,6 +16,26 @@ LOG_MODULE_REGISTER(model_slot, LOG_LEVEL_INF);
 static int loaded_slot = -1;
 
 static K_MUTEX_DEFINE(model_lock);
+
+#define INFERENCE_QUEUE_STACK_SIZE 4096
+#define INFERENCE_QUEUE_PRIORITY 7
+
+K_THREAD_STACK_DEFINE(inference_queue_stack, INFERENCE_QUEUE_STACK_SIZE);
+static struct k_work_q inference_queue;
+
+static int start_inference_queue(void) {
+    const struct k_work_queue_config config = {.name = "inference"};
+
+    k_work_queue_start(&inference_queue, inference_queue_stack,
+                       K_THREAD_STACK_SIZEOF(inference_queue_stack), INFERENCE_QUEUE_PRIORITY,
+                       &config);
+    return 0;
+}
+SYS_INIT(start_inference_queue, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
+
+extern "C" void model_slot_submit(struct k_work* work) {
+    k_work_submit_to_queue(&inference_queue, work);
+}
 
 /**
  * @brief Check a slot's stored records and leave its program info in
