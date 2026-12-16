@@ -181,23 +181,12 @@ static void stop_capture(void) {
 static int program_fall_model(void) {
     model_meta_t meta;
     model_data_meta_t data_meta;
-    uint8_t can_learn = 0;
 
     model_ready = false;
-    int rc = model_slot_program(MODEL_SLOT_FALL, &meta, &data_meta, &can_learn);
-    if (rc != 0) {
-        return rc;
-    }
-    uint32_t outputs = meta.output_shape[0] * meta.output_shape[1] * meta.output_shape[2];
-    if (meta.input_shape[0] != FALL_APP_WINDOW_LEN || meta.input_shape[1] != FALL_APP_FEATURES ||
-        meta.input_shape[2] != 1 || outputs != FALL_APP_CLASS_COUNT || can_learn) {
-        LOG_ERR("fall model takes %ux%ux%u with %u outputs; fall detection needs %ux%ux1 with %u",
-                meta.input_shape[0], meta.input_shape[1], meta.input_shape[2], outputs,
-                FALL_APP_WINDOW_LEN, FALL_APP_FEATURES, FALL_APP_CLASS_COUNT);
-        return -EIO;
-    }
-    model_ready = true;
-    return 0;
+    int rc = model_slot_program_fixed_shape(MODEL_SLOT_FALL, FALL_APP_WINDOW_LEN, FALL_APP_FEATURES,
+                                            FALL_APP_CLASS_COUNT, &meta, &data_meta);
+    model_ready = rc == 0;
+    return rc;
 }
 
 /**

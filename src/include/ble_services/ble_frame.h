@@ -14,4 +14,12 @@
  */
 int send_frame(const char* frame);
 
+/**
+ * @brief Send one data part as a complete single frame
+ *
+ * @param data_part Null-terminated "<cmd>:<data>\r", at most 96 characters
+ * @return What send_frame() returns
+ */
+int send_single_frame(const char* data_part);
+
 #endif

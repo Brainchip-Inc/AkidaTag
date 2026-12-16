@@ -293,6 +293,14 @@ int send_frame(const char* frame) {
     return err;
 }
 
+int send_single_frame(const char* data_part) {
+    char frame[FRAME_BUFFER_SIZE];
+
+    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_SINGLE, 0, (int)strlen(data_part),
+             data_part);
+    return send_frame(frame);
+}
+
 /**
  * @brief Parse an incoming frame from the phone
  *
@@ -488,15 +496,11 @@ void send_pcm_wave(const int16_t* samples, uint16_t n_samples) {
  * @param data Pointer to string containing current values to send
  */
 void send_current_value(char* data) {
-    char frame[FRAME_BUFFER_SIZE];
     char data_part[DATA_PART_SIZE];
 
     snprintf(data_part, sizeof(data_part), "%d:%s\r", CMD_CURRENT_START, data);
-    int data_len = strlen(data_part);
 
-    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_SINGLE, 0, data_len, data_part);
-
-    int err = send_frame(frame);
+    int err = send_single_frame(data_part);
     if (err) {
         LOG_ERR("Failed to send (err=%d)\n", err);
     }
@@ -516,16 +520,12 @@ void send_current_value(char* data) {
  * @param value   Numeric confidence or strength value (0.0 – 1.0 typical).
  */
 void send_event(int cmd, const char* label, float value) {
-    char frame[FRAME_BUFFER_SIZE];
     char data_part[DATA_PART_SIZE];
 
     /* Format data part: CMD:<label>,<value>\r */
     snprintf(data_part, sizeof(data_part), "%d:%s,%.2f\r", cmd, label, (double)value);
-    int data_len = strlen(data_part);
 
-    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_SINGLE, 0, data_len, data_part);
-
-    int err = send_frame(frame);
+    int err = send_single_frame(data_part);
     if (err) {
         LOG_ERR("Failed to send event (cmd=%d label=%s err=%d)", cmd, label, err);
     } else {
@@ -544,19 +544,15 @@ void send_event(int cmd, const char* label, float value) {
  * @return void (errors are logged internally)
  */
 static void send_ack(uint8_t ack_code, command_type_t cmd) {
-    char frame[FRAME_BUFFER_SIZE];
     char data_part[DATA_PART_SIZE];
 
     snprintf(data_part, sizeof(data_part), "%d:%d\r", cmd, ack_code);
-    int data_len = strlen(data_part);
 
-    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_SINGLE, 0, data_len, data_part);
-
-    int err = send_frame(frame);
+    int err = send_single_frame(data_part);
     if (err) {
         LOG_ERR(" Failed to send ACK (err=%d)\n", err);
     } else {
-        LOG_INF(" Data part: \"%s\" (len=%d)\n", data_part, data_len);
+        LOG_INF(" Data part: \"%s\"\n", data_part);
         LOG_INF(" ACK Sent successfully\n");
     }
 }
@@ -606,38 +602,74 @@ static void send_app_card(const char* name, const char* card_description, uint32
     send_burst(CMD_APPS, values, ARRAY_SIZE(values));
 }
 
+static void send_fall_info(void);
+static void send_anomaly_info(void);
+
+/* The cards beside Keyword Spotting, which is the card a payload naming none of these means.
+ * A new use case adds its row here. */
+static const struct app_card {
+    const char* id;
+    const char* name;
+    const char* card_description;
+    int slot;
+    int (*start)(void);
+    void (*stop)(void);
+    void (*send_info)(void);
+} cards[] = {
+    {fall_app_id, fall_app_name, fall_app_description, MODEL_SLOT_FALL, fall_app_start,
+     fall_app_stop, send_fall_info},
+    {anomaly_app_id, anomaly_app_name, anomaly_app_description, MODEL_SLOT_ANOMALY,
+     anomaly_app_start, anomaly_app_stop, send_anomaly_info},
+};
+
 /**
- * @brief Send the CMD_APPS reply: the Keyword Spotting card, then the Fall
- *        Detection and Anomaly Detection cards whose models are stored.
+ * @brief Send the CMD_APPS reply: the Keyword Spotting card, then each other
+ *        card whose model is stored.
  *
- * An app that does not know the fall card maps it onto the keyword card, so a
- * board without a fall model sends only the keyword card.
+ * An app that does not know a card maps it onto the keyword card, so a board
+ * without that card's model sends no card for it.
  */
 static void app_display(void) {
     model_meta_t stored;
 
     send_app_card(app_name, description, app_size, kws_app_id);
-    if (file_transfer_slot_has_model(MODEL_SLOT_FALL, &stored)) {
-        send_app_card(fall_app_name, fall_app_description, DIV_ROUND_UP(stored.total_length, 1024),
-                      fall_app_id);
-    }
-    if (file_transfer_slot_has_model(MODEL_SLOT_ANOMALY, &stored)) {
-        send_app_card(anomaly_app_name, anomaly_app_description,
-                      DIV_ROUND_UP(stored.total_length, 1024), anomaly_app_id);
+    ARRAY_FOR_EACH_PTR(cards, card) {
+        if (file_transfer_slot_has_model(card->slot, &stored)) {
+            send_app_card(card->name, card->card_description,
+                          DIV_ROUND_UP(stored.total_length, 1024), card->id);
+        }
     }
 }
 
 /**
- * @brief Tell whether a command payload names a card.
+ * @brief Find the card a command payload names.
  *
  * @param payload  Payload such as "fall" or "fall,1", or NULL.
- * @param app_id   The card's application id.
+ * @return The card, or NULL for Keyword Spotting.
  */
-static bool names_card(const char* payload, const char* app_id) {
-    size_t len = strlen(app_id);
+static const struct app_card* card_named(const char* payload) {
+    ARRAY_FOR_EACH_PTR(cards, card) {
+        size_t len = strlen(card->id);
 
-    return payload != NULL && strncmp(payload, app_id, len) == 0 &&
-           (payload[len] == '\0' || payload[len] == ',' || payload[len] == '\r');
+        if (payload != NULL && strncmp(payload, card->id, len) == 0 &&
+            (payload[len] == '\0' || payload[len] == ',' || payload[len] == '\r')) {
+            return card;
+        }
+    }
+    return NULL;
+}
+
+/**
+ * @brief Stop every card in the table but one.
+ *
+ * @param card_to_keep  Card left as it is, or NULL to stop them all.
+ */
+static void stop_cards_except(const struct app_card* card_to_keep) {
+    ARRAY_FOR_EACH_PTR(cards, card) {
+        if (card != card_to_keep) {
+            card->stop();
+        }
+    }
 }
 
 /**
@@ -703,12 +735,10 @@ static void send_anomaly_info(void) {
  */
 static void send_deploy_error(int err) {
     char data_part[DATA_PART_SIZE];
-    char frame[FRAME_BUFFER_SIZE];
-    int data_len = snprintf(data_part, sizeof(data_part), "%d:ERR:%s\r", CMD_DEPLOY_START,
-                            err == -ENOENT ? "no_model" : "failed");
 
-    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_SINGLE, 0, data_len, data_part);
-    send_frame(frame);
+    snprintf(data_part, sizeof(data_part), "%d:ERR:%s\r", CMD_DEPLOY_START,
+             err == -ENOENT ? "no_model" : "failed");
+    send_single_frame(data_part);
 }
 
 /**
@@ -721,35 +751,18 @@ static void send_deploy_error(int err) {
  * @param payload  "<app_id>,1".
  */
 static void deploy_start(const char* payload) {
-    bool fall = names_card(payload, fall_app_id);
-    bool anomaly = names_card(payload, anomaly_app_id);
-    int err;
+    const struct app_card* card = card_named(payload);
 
-    if (!fall) {
-        fall_app_stop();
-    }
-    if (!anomaly) {
-        anomaly_app_stop();
-    }
-    if (fall) {
-        err = fall_app_start();
-    } else if (anomaly) {
-        err = anomaly_app_start();
-    } else {
-        err = kws_app_set_inference(true);
-    }
+    stop_cards_except(card);
+    int err = card != NULL ? card->start() : kws_app_set_inference(true);
     if (err) {
-        LOG_ERR("%s not started (err %d)",
-                fall      ? fall_app_id
-                : anomaly ? anomaly_app_id
-                          : kws_app_id,
-                err);
+        LOG_ERR("%s not started (err %d)", card != NULL ? card->id : kws_app_id, err);
         send_deploy_error(err);
         return;
     }
     event_flag = FLAG_ENABLE;
     send_ack(ACK_DONE, CMD_DEPLOY_START);
-    if (fall) {
+    if (card != NULL && card->id == fall_app_id) {
         send_imu_calibration(fall_app_is_calibrated());
     }
 }
@@ -812,18 +825,14 @@ static void send_config_response(void) {
  * (→ "4:<id>:OK"), otherwise it's a short token ("ID","RANGE","PARSE","NVS").
  */
 static void send_config_ack(kws_param_id_t id, const char* err_reason) {
-    char frame[FRAME_BUFFER_SIZE];
     char data_part[DATA_PART_SIZE];
 
-    int data_len;
     if (err_reason == NULL) {
-        data_len = snprintf(data_part, sizeof(data_part), "%d:%d:OK\r", CMD_CONFIG, (int)id);
+        snprintf(data_part, sizeof(data_part), "%d:%d:OK\r", CMD_CONFIG, (int)id);
     } else {
-        data_len = snprintf(data_part, sizeof(data_part), "%d:%d:ERR:%s\r", CMD_CONFIG, (int)id,
-                            err_reason);
+        snprintf(data_part, sizeof(data_part), "%d:%d:ERR:%s\r", CMD_CONFIG, (int)id, err_reason);
     }
-    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_SINGLE, 0, data_len, data_part);
-    int err = send_frame(frame);
+    int err = send_single_frame(data_part);
     if (err) {
         LOG_ERR("send_config_ack err %d", err);
     }
@@ -832,12 +841,10 @@ static void send_config_ack(kws_param_id_t id, const char* err_reason) {
 /* Single-frame ACK for a CMD_CONFIG RESET — followed by the 6-frame snapshot
  * so the phone can refresh without a separate GET. */
 static void send_config_reset_ack(void) {
-    char frame[FRAME_BUFFER_SIZE];
     char data_part[DATA_PART_SIZE];
 
-    int data_len = snprintf(data_part, sizeof(data_part), "%d:RESET:OK\r", CMD_CONFIG);
-    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_SINGLE, 0, data_len, data_part);
-    int err = send_frame(frame);
+    snprintf(data_part, sizeof(data_part), "%d:RESET:OK\r", CMD_CONFIG);
+    int err = send_single_frame(data_part);
     if (err) {
         LOG_ERR("send_config_reset_ack err %d", err);
     }
@@ -984,10 +991,8 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
             break;
         case CMD_APP_INFO:
             LOG_INF("APP INFO command received\n");
-            if (names_card(frame.payload, fall_app_id)) {
-                send_fall_info();
-            } else if (names_card(frame.payload, anomaly_app_id)) {
-                send_anomaly_info();
+            if (card_named(frame.payload) != NULL) {
+                card_named(frame.payload)->send_info();
             } else {
                 send_kws_info();
             }
@@ -1009,10 +1014,8 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
         case CMD_DEPLOY_STOP:
             LOG_INF("DEPLOY STOP command received\n");
             event_flag = FLAG_DISABLE;
-            if (names_card(frame.payload, fall_app_id)) {
-                fall_app_stop();
-            } else if (names_card(frame.payload, anomaly_app_id)) {
-                anomaly_app_stop();
+            if (card_named(frame.payload) != NULL) {
+                card_named(frame.payload)->stop();
             } else {
                 kws_app_set_inference(false);
             }
@@ -1199,8 +1202,7 @@ static void disconnected_ble(struct bt_conn* conn, uint8_t reason) {
     pdm_stream_flag = FLAG_DISABLE;
     atomic_clear(&fast_link_users);
     event_flag = FLAG_DISABLE;
-    fall_app_stop();
-    anomaly_app_stop();
+    stop_cards_except(NULL);
 #ifdef CONFIG_AKIDATAG_BOARD
     battery_service_on_disconnect();
 #endif

@@ -8,8 +8,6 @@
 
 LOG_MODULE_REGISTER(battery_service, CONFIG_LOG_DEFAULT_LEVEL);
 
-#define FRAME_SINGLE 0
-#define FRAME_BUFFER_SIZE 128
 #define DATA_PART_SIZE 96
 /**
  * @brief Send battery status to mobile app via BLE
@@ -39,11 +37,7 @@ void battery_service_send(command_type_t cmd) {
     int charging_status = 0;
     snprintf(data_part, sizeof(data_part), "%d:%d,%d\r", CMD_BATTERY, battery_soc, charging_status);
 #endif
-    char frame[FRAME_BUFFER_SIZE];
-    int data_len = strlen(data_part);
-    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_SINGLE, 0, data_len, data_part);
-
-    int err = send_frame(frame);
+    int err = send_single_frame(data_part);
     if (err) {
         LOG_ERR("battery send failed (%d)", err);
     } else {
