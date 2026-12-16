@@ -293,12 +293,16 @@ int send_frame(const char* frame) {
     return err;
 }
 
-int send_single_frame(const char* data_part) {
+int send_data_part_frame(int frame_type, int frame_index, const char* data_part) {
     char frame[FRAME_BUFFER_SIZE];
 
-    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", FRAME_SINGLE, 0, (int)strlen(data_part),
+    snprintf(frame, sizeof(frame), "%d,%d,%d,%s", frame_type, frame_index, (int)strlen(data_part),
              data_part);
     return send_frame(frame);
+}
+
+int send_single_frame(const char* data_part) {
+    return send_data_part_frame(FRAME_SINGLE, 0, data_part);
 }
 
 /**
@@ -1046,6 +1050,10 @@ static void nus_received_cb(struct bt_conn* conn, const uint8_t* const data, uin
         case CMD_IMU_CALIBRATE:
             LOG_INF("IMU CALIBRATE command received\n");
             fall_app_calibrate();
+            break;
+        case CMD_ANOMALY_MAP:
+            LOG_INF("ANOMALY MAP command received\n");
+            anomaly_app_send_map();
             break;
         case CMD_RESET:
             LOG_INF("RESET command received\n");

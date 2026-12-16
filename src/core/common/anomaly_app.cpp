@@ -39,6 +39,8 @@ LOG_MODULE_REGISTER(anomaly_app, LOG_LEVEL_INF);
 #define SELF_TEST_BYTES (ANOMALY_ROWS * ANOMALY_BANDS + 4)
 BUILD_ASSERT(sizeof(anomaly_parameters_t) == FIXED_PART_BYTES, "the trailer's fixed part");
 BUILD_ASSERT(CMD_ANOMALY_RESULT == 17, "anomaly_core.c writes the command as 17");
+#define MAP_BYTES_PER_POINT 4   /* int16 x then int16 y, little-endian, 1/1024 of the limit */
+#define MAP_POINTS_PER_FRAME 11 /* "18:", 88 hex characters and "\r" fill a 96-byte data part */
 
 static const uint32_t model_input_dimensions[] = {ANOMALY_ROWS, ANOMALY_BANDS, 1};
 
@@ -53,6 +55,10 @@ static anomaly_parameters_t parameters;
 static int8_t reference_rows[MAX_REFERENCE_ROWS * ANOMALY_EMBEDDING_LENGTH];
 static float reference_row_lengths[MAX_REFERENCE_ROWS];
 static anomaly_detector_t detector;
+static uint8_t map_points[MAX_REFERENCE_ROWS * MAP_BYTES_PER_POINT];
+static uint16_t map_point_count; /* 0: no map */
+static void map_work_handler(struct k_work* work);
+static K_WORK_DEFINE(map_work, map_work_handler);
 
 /* The capture thread owns the window under window_lock; the worker owns worker_input while
  * worker_busy is set. */
@@ -86,6 +92,7 @@ static bool parameters_are_valid(const anomaly_parameters_t* p) {
  * Reuse: finding the body from the footer suits any model that ships data after its program
  * data. Move that part to model_slot when a second model has a trailer. */
 static int load_trailer(const model_meta_t* meta, const model_data_meta_t* data_meta) {
+    map_point_count = 0;
     if (data_meta->data_length < FOOTER_BYTES) {
         return -EIO;
     }
@@ -103,7 +110,8 @@ static int load_trailer(const model_meta_t* meta, const model_data_meta_t* data_
     const uint32_t body_address = footer_address - body_length;
     spi_flash_read_helper_func((uint8_t*)&parameters, body_address, FIXED_PART_BYTES);
     const uint32_t rows_bytes = (uint32_t)parameters.reference_count * ANOMALY_EMBEDDING_LENGTH;
-    const uint32_t map_bytes = version == 2 ? (uint32_t)parameters.reference_count * 4 : 0;
+    const uint32_t map_bytes =
+        version == 2 ? (uint32_t)parameters.reference_count * MAP_BYTES_PER_POINT : 0;
     if (!parameters_are_valid(&parameters) ||
         body_length != FIXED_PART_BYTES + rows_bytes + SELF_TEST_BYTES + map_bytes) {
         LOG_ERR("anomaly model's trailer parameters are not valid");
@@ -114,6 +122,11 @@ static int load_trailer(const model_meta_t* meta, const model_data_meta_t* data_
     if (anomaly_detector_init(&detector, &parameters, reference_rows, reference_row_lengths) != 0) {
         LOG_ERR("anomaly model has a reference row of zeros");
         return -EIO;
+    }
+    if (map_bytes > 0) {
+        spi_flash_read_helper_func(
+            map_points, body_address + FIXED_PART_BYTES + rows_bytes + SELF_TEST_BYTES, map_bytes);
+        map_point_count = parameters.reference_count;
     }
     return 0;
 }
@@ -211,6 +224,37 @@ static void score_work_handler(struct k_work* work) {
     }
     k_mutex_unlock(&state_lock);
     atomic_clear(&worker_busy);
+}
+
+/* Runs on the inference queue, so no result frame lands inside the reply, and holds state_lock,
+ * so a start, stop or install waits for it. */
+static void map_work_handler(struct k_work* work) {
+    ARG_UNUSED(work);
+    char data_part[96];
+
+    k_mutex_lock(&state_lock, K_FOREVER);
+    const int point_count = map_point_count;
+    snprintf(data_part, sizeof(data_part), "%d:%d,%d;\r", CMD_ANOMALY_MAP, point_count,
+             point_count > 0 ? parameters.median_window_count : 0);
+    int rc = send_data_part_frame(point_count > 0 ? 1 : 0, 0, data_part);
+    for (int point = 0, frame = 1; rc == 0 && point < point_count;
+         point += MAP_POINTS_PER_FRAME, frame++) {
+        const int points_in_frame = MIN(point_count - point, MAP_POINTS_PER_FRAME);
+        char* end = data_part + sprintf(data_part, "%d:", CMD_ANOMALY_MAP);
+        for (int i = 0; i < points_in_frame * MAP_BYTES_PER_POINT; i++) {
+            end += sprintf(end, "%02x", map_points[point * MAP_BYTES_PER_POINT + i]);
+        }
+        strcpy(end, "\r");
+        rc = send_data_part_frame(point + points_in_frame == point_count ? 3 : 2, frame, data_part);
+    }
+    k_mutex_unlock(&state_lock);
+    if (rc != 0) {
+        LOG_WRN("anomaly map reply stopped (%d)", rc);
+    }
+}
+
+extern "C" void anomaly_app_send_map(void) {
+    model_slot_submit(&map_work);
 }
 
 extern "C" int anomaly_app_start(void) {

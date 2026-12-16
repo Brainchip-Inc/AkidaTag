@@ -776,7 +776,8 @@ inference_mode: sync
 
 An anomaly detection model uses the `demo_apps_anomaly` profile. It needs only
 `anomaly_parameters`, the parameters `.npz` the anomaly export writes. The profile places the model
-at `0x301000` and appends the trailer the firmware reads to `<model_name>_program_data.bin`:
+at `0x301000` and appends the trailer the firmware reads to `<model_name>_program_data.bin`.
+When the `.npz` holds `reference_map_limits`, the trailer also carries the map the phone draws:
 
 ```yaml
 # .env/demo_apps/anomaly.yaml

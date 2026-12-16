@@ -90,8 +90,9 @@ TRAILER_FOOTER = struct.Struct("<4sHHII")
 def build_anomaly_trailer(parameters_path):
     """The trailer bytes for the anomaly export's parameters npz. The layout is the one
     anomaly_app.cpp reads: a body of nine float32, four uint16, the int8 reference rows, the
-    uint8 64 x 40 self test input and its float32 score, then the footer "ANR1", version 1, 0,
-    body length, CRC-32 of the body."""
+    uint8 64 x 40 self test input and its float32 score and, when the npz has
+    reference_map_limits, the map as int16 x, y per row in 1/1024 of the limit; then the footer
+    "ANR1", version 1, or 2 with the map, 0, body length, CRC-32 of the body."""
     import numpy  # only this profile needs numpy
 
     parameters = numpy.load(parameters_path)
@@ -120,7 +121,21 @@ def build_anomaly_trailer(parameters_path):
         + self_test_input.tobytes()
         + struct.pack("<f", float(parameters["self_test_window_score"]))
     )
-    return body + TRAILER_FOOTER.pack(b"ANR1", 1, 0, len(body), zlib.crc32(body))
+    version = 1
+    if "reference_map_limits" in parameters:
+        map_units = numpy.rint(
+            parameters["reference_map_limits"].astype(numpy.float64) * 1024
+        )
+        if (
+            map_units.shape != (len(rows), 2)
+            or not (numpy.abs(map_units) <= 32767).all()
+        ):
+            sys.exit(
+                "Error: reference_map_limits must be [rows, 2] and within +-32 limits"
+            )
+        body += map_units.astype("<i2").tobytes()
+        version = 2
+    return body + TRAILER_FOOTER.pack(b"ANR1", version, 0, len(body), zlib.crc32(body))
 
 
 def _append_anomaly_trailer(program_data_path, parameters_path):
