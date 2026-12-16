@@ -919,6 +919,9 @@ static ssize_t control_write(struct bt_conn* conn, const struct bt_gatt_attr* at
             }
             LOG_INF("Transfer aborted by the host at %u/%u\n", transfer.received,
                     transfer.total_length);
+            if (transfer.active) {
+                led_set_state(LED_STATE_BLE_CONNECTED);
+            }
             transfer.received = 0;
             send_status(STATUS_ABORTED);
             reset_transfer();
