@@ -229,9 +229,6 @@ static void worker_entry(void*, void*, void*) {
 }
 
 extern "C" void anomaly_app_init(void) {
-    if (anomaly_front_end_init() != 0) {
-        LOG_ERR("anomaly front end: no memory for the FFT");
-    }
     k_thread_create(&worker_thread, worker_stack, K_THREAD_STACK_SIZEOF(worker_stack), worker_entry,
                     NULL, NULL, NULL, WORKER_PRIORITY, 0, K_NO_WAIT);
 }
