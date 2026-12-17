@@ -343,8 +343,8 @@ on with no model loaded, and fall detection and model uploads still work.
 
 The AKD1500 holds one model at a time. Each use case has its own storage slot, and
 `model_slot_program()` in `src/core/common/model_slot.cpp` validates a slot and programs the
-AKD1500 from it under one lock. Starting a use case reprograms the AKD1500 when it holds the
-other one's model, and a model transfer stops both use cases when it starts, because it reuses
+AKD1500 from it under one lock. Starting a use case reprograms the AKD1500 when it holds
+another use case's model, and a model transfer stops every use case when it starts, because it reuses
 the buffer holding the running model's program info and the AKD1500's flash.
 
 The application is a set of threads around that:
@@ -391,22 +391,26 @@ selectable:
 
 **What the phone sees.** BrainChip Connect asks the board for its application list with
 `CMD_APPS`. `app_display()` in `ble_initialization.c` answers with one card per demo, four frames
-each: a name, a description, a size and an app id, `keyword` or `fall`. The app id decides the
+each: a name, a description, a size and an app id, `keyword`, `fall` or `anomaly`. The app id decides the
 icon and the dashboard the app draws; older app versions map the first word of the name instead.
 `CMD_APP_INFO` answers, for the app id the phone names, with the model name, the input shape, the
 number of classes, the class labels for the _More Information_ panel, whether the model supports
 edge learning, and the app id. _Run Application_ sends `CMD_DEPLOY_START` with the app id, which
-`deploy_start()` routes to `kws_app_set_inference()` or `fall_app_start()`, and detections reach
-the phone through `send_event()`. To offer another demo, add its card to `app_display()`, its
-info to the `CMD_APP_INFO` case, and its app id to the deploy and stop routing, give it a model
-slot in `file_transfer.c`, and dispatch its installs in `file_transfer_install_model()` in
-`main.cpp`.
+`deploy_start()` routes to `kws_app_set_inference()` or to the start function in the card's row of
+`cards[]`, and detections reach the phone through `send_event()`; anomaly results go out as
+command 17 instead. To offer another demo, add a row to `cards[]` in `ble_initialization.c` with
+its app id, name, description, model slot, start and stop functions and `CMD_APP_INFO` reply,
+give it a model slot in `file_transfer.h` and `file_transfer.c`, stop it with the others in
+`file_transfer_prepare_model()` and `file_transfer_install_model()` in `main.cpp`, and dispatch
+its installs there.
 
 **Sensors and services** are already wrapped: the microphone (`pdm_mic.c`), the IMU (`imu.c`,
 with calibration and a resampled sample stream behind `imu.h`), the SPI camera (`spi_camera.c`),
 and the AKD1500 (`akida.cpp` in `src/core/common/inference`, and `model_slot.h` to program it from
 a slot). Keyword spotting and edge learning are in `src/core/common/kws_app.cpp`, behind
-`kws_app.h`, and fall detection is in `src/core/common/fall_app.cpp`, behind `fall_app.h`.
+`kws_app.h`, fall detection is in `src/core/common/fall_app.cpp`, behind `fall_app.h`, and anomaly
+detection is in `src/core/common/anomaly_app.cpp`, behind `anomaly_app.h`, with its front end and
+scorer in `anomaly_core.c`.
 Another application starts them with `kws_app_init()` and supplies its own `kws_inputs.h`, the
 keyword labels and a sample input, as `demo_apps` does under `sample_input/kws/`.
 Sample inputs for a model go under `src/apps/<name>/sample_input/`.
@@ -446,9 +450,9 @@ multi-frame response. The phone always sends single frames.
 | --------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `CMD_BATTERY`                           | 0      | `0:<soc percent>,<charger state>` where the state is 0 not charging, 1 charging, 2 recoverable fault, 3 non-recoverable fault.                                                                                                                                                                                                                                                                                                           |
 | `CMD_DEVICE_INFO`                       | 1      | Five frames: manufacturer, type, version, firmware, and the 16-hex-character device serial. The first four are constants in the firmware.                                                                                                                                                                                                                                                                                                |
-| `CMD_APPS`                              | 2      | One card per demo, four frames each: name, description, size in KB, and app id `keyword` or `fall`. The Fall Detection card is sent only when a fall model is stored. Also marks the phone as being on its main page, which starts the once-a-second battery stream.                                                                                                                                                                     |
+| `CMD_APPS`                              | 2      | One card per demo, four frames each: name, description, size in KB, and app id `keyword`, `fall` or `anomaly`. The Fall Detection and Anomaly Detection cards are sent only when their model is stored. Also marks the phone as being on its main page, which starts the once-a-second battery stream.                                                                                                                                   |
 | `CMD_CONFIG`                            | 4      | `4:GET` returns six frames, one parameter each, as `4:<name>:<value>`; `4:<id>:<value>` sets one and answers `4:<id>:OK` or `4:<id>:ERR:<ID or RANGE or PARSE or NVS>`; `4:RESET` restores the defaults and returns the snapshot. The ids are 0 rms, 1 debounce, 2 smoothing alpha, 3 score threshold, 4 chiming, 5 speech timeout.                                                                                                      |
-| `CMD_APP_INFO`                          | 5      | `5:<app id>` returns six frames for that demo: model name, input shape, number of classes, class labels separated by `;`, `1` when the model supports edge learning or `0` when it does not or no model is loaded, and the app id. Any id other than `fall` returns the keyword demo.                                                                                                                                                    |
+| `CMD_APP_INFO`                          | 5      | `5:<app id>` returns six frames for that demo: model name, input shape, number of classes, class labels separated by `;`, `1` when the model supports edge learning or `0` when it does not or no model is loaded, and the app id. Any id other than `fall` or `anomaly` returns the keyword demo.                                                                                                                                       |
 | `CMD_RESET`                             | 7      | Acknowledges, then restarts the board.                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `CMD_DEPLOY_START`                      | 8      | `8:<app id>,1` starts that demo, stopping the rest, and acknowledges with `8:170`, or answers `8:ERR:no_model` or `8:ERR:failed`. Keyword detections arrive as `8:<keyword>,<confidence>`, an edge learning class under its label; during edge learning it ends edge learning first, keeping what was learned. Starting fall detection also sends the calibration state, `16:1` or `16:0`, and a fall arrives as `8:fall,<confidence>`. |
 | `CMD_STREAM_START`                      | 9      | Starts the microphone envelope stream: binary notifications, one per 60 ms of audio, with the header `'B'`, `0x0C`, a 16-bit sequence number and a 16-bit sample count, then 32 (min, max) pairs; a 32-sample decimated form is sent when the link cannot carry the full one.                                                                                                                                                            |

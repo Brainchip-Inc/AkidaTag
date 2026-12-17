@@ -1298,8 +1298,8 @@ The scoring pipeline uses **dequantized inference** with **softmax EMA smoothing
 ### Fall Detection
 
 `src/core/common/fall_app.cpp` detects a fall from the ISM330 with a model on the AKD1500. The
-AKD1500 holds one model at a time, so fall detection and keyword spotting never run together:
-starting one stops the other and reprograms the AKD1500 from the started one's slot.
+AKD1500 holds one model at a time, so no two use cases run together: starting one stops the
+others and reprograms the AKD1500 from the started one's slot.
 
 - **Model and slot.** Upload a model named `fall` (see the `fall.yaml` config above). It is stored
   in its own slot, with program data at `0x201000`, so the keyword model stays stored. The model
@@ -1330,3 +1330,29 @@ commands in full. Fall detection stops when the phone disconnects.
 | `fall stop` | Stop fall detection; nothing else starts |
 | `fall calibrate` | Calibrate the IMU, with the tag lying still, flat and top side up |
 | `fall show` | Print whether it runs and is calibrated, and the window and detection counts |
+
+### Anomaly Detection
+
+`src/core/common/anomaly_app.cpp` flags machine sound unlike the machine's normal running, from
+the microphone and a model on the AKD1500. Like the other use cases, starting it stops the others.
+
+- **Model and slot.** Upload a model named `anomaly`, built with the `demo_apps_anomaly` profile
+  above. It is stored in its own slot, with program data at `0x301000`. The model takes a
+  `64 x 40 x 1` window and returns a 128-value embedding. The profile appends a trailer to the
+  program data: the reference rows, the input scales, the pump gate, the threshold, the
+  neighbour and median counts and, in version 2, one 2D map point per reference row. Installing
+  the model programs the AKD1500 and checks the trailer's footer and parameters, and nothing runs
+  afterwards. The board does not program the anomaly model at boot.
+- **Front end.** `src/core/common/anomaly_core.c` turns each 2 s of microphone audio into the
+  model's `64 x 40` input, scaled with the trailer's values. Its FFT is allocated from the heap at
+  the first start. The pump gate averages the level of the bands inside the trailer's pump band;
+  below the trailer's level the window reports pump off, is not scored, and the median starts
+  again.
+- **Scoring.** A window's score is the mean cosine distance from its embedding to the nearest
+  reference rows, over the trailer's threshold. The median of the last scores decides: above 1 is
+  an anomaly, otherwise normal. The phone sees both scores as percent, at most 999.
+
+Over Bluetooth, `8:anomaly,1` starts anomaly detection and `10:anomaly,0` stops it, each window
+arrives as command 17, and `18` asks for the map. `docs/developer-guide.md` describes the
+commands in full. Anomaly detection stops when the phone disconnects, and it has no shell
+commands.
