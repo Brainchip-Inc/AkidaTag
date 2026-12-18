@@ -27,6 +27,7 @@ BrainChip Connect app on your phone.
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | [Firmware setup](setup.md)                                | Building the Docker toolchain image, connecting an AkidaTag, and building and flashing the firmware.              |
 | [Firmware update over USB-C](firmware-update-over-usb.md) | Updating a board with nothing but its USB-C cable, through the bootloader's serial recovery mode.                 |
+| [Anomaly detection](anomaly-detection.md)                 | How the machine sound anomaly demo works, how to build its model package, and its results on the test stand.      |
 
 ## Help
 

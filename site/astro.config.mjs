@@ -75,6 +75,7 @@ export default defineConfig({
               label: 'Firmware update over USB-C',
               slug: 'firmware-update-over-usb',
             },
+            { label: 'Anomaly detection', slug: 'anomaly-detection' },
           ],
         },
         {

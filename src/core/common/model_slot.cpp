@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 
@@ -15,6 +16,26 @@ LOG_MODULE_REGISTER(model_slot, LOG_LEVEL_INF);
 static int loaded_slot = -1;
 
 static K_MUTEX_DEFINE(model_lock);
+
+#define INFERENCE_QUEUE_STACK_SIZE 4096
+#define INFERENCE_QUEUE_PRIORITY 7
+
+K_THREAD_STACK_DEFINE(inference_queue_stack, INFERENCE_QUEUE_STACK_SIZE);
+static struct k_work_q inference_queue;
+
+static int start_inference_queue(void) {
+    const struct k_work_queue_config config = {.name = "inference"};
+
+    k_work_queue_start(&inference_queue, inference_queue_stack,
+                       K_THREAD_STACK_SIZEOF(inference_queue_stack), INFERENCE_QUEUE_PRIORITY,
+                       &config);
+    return 0;
+}
+SYS_INIT(start_inference_queue, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
+
+extern "C" void model_slot_submit(struct k_work* work) {
+    k_work_submit_to_queue(&inference_queue, work);
+}
 
 /**
  * @brief Check a slot's stored records and leave its program info in
@@ -91,6 +112,27 @@ extern "C" int model_slot_program(int slot, model_meta_t* meta, model_data_meta_
     akd_wake_put();
     k_mutex_unlock(&model_lock);
     return rc;
+}
+
+extern "C" int model_slot_program_fixed_shape(int slot, uint32_t rows, uint32_t columns,
+                                              uint32_t outputs, model_meta_t* meta,
+                                              model_data_meta_t* data_meta) {
+    uint8_t can_learn = 0;
+
+    int rc = model_slot_program(slot, meta, data_meta, &can_learn);
+    if (rc != 0) {
+        return rc;
+    }
+    const uint32_t stored_outputs =
+        meta->output_shape[0] * meta->output_shape[1] * meta->output_shape[2];
+    if (meta->input_shape[0] != rows || meta->input_shape[1] != columns ||
+        meta->input_shape[2] != 1 || stored_outputs != outputs || can_learn) {
+        LOG_ERR("slot %d model takes %ux%ux%u with %u outputs; its use case needs %ux%ux1 with %u",
+                slot, meta->input_shape[0], meta->input_shape[1], meta->input_shape[2],
+                stored_outputs, rows, columns, outputs);
+        return -EIO;
+    }
+    return 0;
 }
 
 extern "C" int model_slot_loaded(void) {

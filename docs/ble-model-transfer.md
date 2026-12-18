@@ -439,8 +439,8 @@ LittleFS files and answers `DONE`:
 - `/ext/<name>_model_hdr` — the 128-byte `model_meta_t`
 - `/ext/<name>_model_info` — the raw `*_program_info.bin` bytes
 
-`<name>` comes from `aa0e` and must be one the firmware knows: `kws` or `fall`, each with
-its own slot. An unknown name is rejected at `START(INFO)` with `ERR_PARAM`.
+`<name>` comes from `aa0e` and must be one the firmware knows: `kws`, `fall` or `anomaly`,
+each with its own slot. An unknown name is rejected at `START(INFO)` with `ERR_PARAM`.
 
 ### 8.2 DATA
 
@@ -572,7 +572,7 @@ failed is the AKD1500 refusing the model, or the test inference after it.
 The device state is **a complete, valid, stored model that this board cannot run.** The
 record is deliberately left in place, for two reasons: a transient failure then fixes
 itself at the next boot, because the boot path programs from exactly the same record
-(for a `fall` model, the next start of fall detection does);
+(for a `fall` or `anomaly` model, the next start of that use case does);
 and a permanent failure is no worse off, because the board has no working model either
 way.
 

@@ -769,13 +769,10 @@ void do_inference(int spectrogram_index) {
     }
 }
 
-K_THREAD_STACK_DEFINE(capture_stack, CAPTURE_STACK_SIZE);
 K_THREAD_STACK_DEFINE(process_stack, PROCESS_STACK_SIZE);
 
-struct k_thread capture_thread;
 struct k_thread process_thread;
 
-k_tid_t capture_tid;
 k_tid_t process_tid;
 
 static int start_dmic_audio_proc(void) {
@@ -789,17 +786,12 @@ static int start_dmic_audio_proc(void) {
         return EFAILURE;
     }
 
-    capture_tid = k_thread_create(&capture_thread, capture_stack, CAPTURE_STACK_SIZE,
-                                  dmic_capture_thread, NULL, NULL, NULL, CAPTURE_PRIORITY, K_USER,
-                                  K_FOREVER  // START SUSPENDED
-    );
-
     process_tid = k_thread_create(&process_thread, process_stack, PROCESS_STACK_SIZE,
                                   audio_process_thread, NULL, NULL, NULL, PROCESS_PRIORITY, K_USER,
                                   K_FOREVER  // START SUSPENDED
     );
 
-    k_thread_start(capture_tid);
+    dmic_capture_thread_start();
     k_thread_start(process_tid);
 
     return 0;

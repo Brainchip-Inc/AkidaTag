@@ -29,6 +29,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#include "anomaly_app.h"
 #include "ble_services/ble_initialization.h"
 #include "ble_services/file_transfer.h"
 #include "boot_manager.h"
@@ -169,12 +170,17 @@ extern "C" void msleep(uint32_t duration) {
     k_sleep(K_MSEC(duration));
 }
 
+/* Ends in k_panic() rather than exit(): the libc exit() spins forever, which looks
+ * like a hang until the watchdog fires, while the kernel fatal error path logs the
+ * faulting thread and resets the board at once. */
 void panic(const char* format, ...) {
     va_list args;
     va_start(args, format);
     vfprintf(stderr, format, args);
     va_end(args);
-    exit(EXIT_FAILURE);
+    fputc('\n', stderr);
+    k_panic();
+    CODE_UNREACHABLE;
 }
 
 K_THREAD_STACK_DEFINE(cli_worker_stack, CONFIG_SHELL_STACK_SIZE);
@@ -379,7 +385,6 @@ int main(void) {
     /* Without a stored keyword model the board still serves fall detection and
      * model uploads. */
     kws_app_init();
-    fall_app_init();
     /* Hand back the boot wake reference gpio_init() left held: the model is
      * programmed and the app is now idle until the first utterance. Released here
      * rather than left to the destructor so the moment is unchanged - main()
@@ -406,16 +411,21 @@ static bool kws_ran_before_transfer;
 
 extern "C" void file_transfer_prepare_model(void) {
     fall_app_stop();
+    anomaly_app_stop();
     kws_ran_before_transfer = kws_app_release();
 }
 
-/* Only one use case holds the AKD1500 at a time, so installing either model
- * first stops both again, in case the phone started one during the transfer. */
+/* Only one use case holds the AKD1500 at a time, so installing a model first
+ * stops the others again, in case the phone started one during the transfer. */
 extern "C" int file_transfer_install_model(int slot) {
+    fall_app_stop();
+    anomaly_app_stop();
     if (slot == MODEL_SLOT_FALL) {
         return fall_app_install();
     }
-    fall_app_stop();
+    if (slot == MODEL_SLOT_ANOMALY) {
+        return anomaly_app_install();
+    }
     bool kws_ran = kws_app_release();
     return kws_app_install(kws_ran || kws_ran_before_transfer);
 }
@@ -854,7 +864,7 @@ static int cmd_full_erase(const struct shell* shell, size_t argc, char** argv) {
     return 0;
 }
 
-/* The keyword pipeline's audio threads, created by kws_app.cpp. */
+/* The audio threads: capture from pdm_mic.c, processing from kws_app.cpp. */
 extern k_tid_t capture_tid;
 extern k_tid_t process_tid;
 

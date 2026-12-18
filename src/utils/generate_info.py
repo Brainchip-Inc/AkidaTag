@@ -1,7 +1,10 @@
 import argparse
 import json
+import math
 import os
+import struct
 import sys
+import zlib
 
 import yaml
 
@@ -66,6 +69,130 @@ def _build_demo_apps(args, input_shape, output_shape, is_el):
     }
 
 
+# The anomaly slot's flash address, clear of the keyword (0x101000) and fall (0x201000) models.
+ANOMALY_FLASH_ADDRESS = "0x301000"
+ANOMALY_TRAILER_FLOATS = (
+    "frame_scale_low",
+    "frame_scale_high",
+    "level_scale_low",
+    "level_scale_high",
+    "level_rows_min_hz",
+    "machine_gate_low_hz",
+    "machine_gate_high_hz",
+    "machine_gate_level",
+    "threshold",
+)
+# The export's .npz keeps its own key names for these trailer fields.
+ANOMALY_NPZ_KEYS = {
+    "machine_gate_low_hz": "pump_gate_low_hz",
+    "machine_gate_high_hz": "pump_gate_high_hz",
+    "machine_gate_level": "pump_gate_level",
+}
+# MAX_REFERENCE_ROWS in src/core/common/anomaly_app.cpp
+ANOMALY_MAX_REFERENCE_ROWS = 400
+TRAILER_FOOTER = struct.Struct("<4sHHII")
+
+
+def build_anomaly_trailer(parameters_path):
+    """The trailer bytes for the anomaly export's parameters npz. The layout is the one
+    anomaly_app.cpp reads: a body of nine float32, four uint16, the int8 reference rows, the
+    uint8 64 x 40 self test input and its float32 score and, when the npz has
+    reference_map_limits, the map as int16 x, y per row in 1/1024 of the limit; then the footer
+    "ANR1", version 1, or 2 with the map, 0, body length, CRC-32 of the body."""
+    import numpy  # only this profile needs numpy
+
+    parameters = numpy.load(parameters_path)
+    rows = parameters["reference_int8"]
+    self_test_input = parameters["self_test_input"]
+    if rows.dtype != numpy.int8 or rows.ndim != 2 or rows.shape[1] != 128:
+        sys.exit(
+            f"Error: reference_int8 must be int8 [rows, 128], got {rows.dtype} {rows.shape}"
+        )
+    if not 1 <= len(rows) <= ANOMALY_MAX_REFERENCE_ROWS:
+        sys.exit(f"Error: {len(rows)} reference rows, the firmware takes 1 to 400")
+    if self_test_input.dtype != numpy.uint8 or self_test_input.shape != (64, 40):
+        sys.exit("Error: self_test_input must be uint8 [64, 40]")
+    body = (
+        struct.pack(
+            "<9f",
+            *(
+                float(parameters[ANOMALY_NPZ_KEYS.get(name, name)])
+                for name in ANOMALY_TRAILER_FLOATS
+            ),
+        )
+        + struct.pack(
+            "<4H",
+            int(parameters["neighbour_count"]),
+            int(parameters["median_window_count"]),
+            128,
+            len(rows),
+        )
+        + rows.tobytes()
+        + self_test_input.tobytes()
+        + struct.pack("<f", float(parameters["self_test_window_score"]))
+    )
+    version = 1
+    if "reference_map_limits" in parameters:
+        map_units = numpy.rint(
+            parameters["reference_map_limits"].astype(numpy.float64) * 1024
+        )
+        if (
+            map_units.shape != (len(rows), 2)
+            or not (numpy.abs(map_units) <= 32767).all()
+        ):
+            sys.exit(
+                "Error: reference_map_limits must be [rows, 2] and within +-32 limits"
+            )
+        body += map_units.astype("<i2").tobytes()
+        version = 2
+    return body + TRAILER_FOOTER.pack(b"ANR1", version, 0, len(body), zlib.crc32(body))
+
+
+def _append_anomaly_trailer(program_data_path, parameters_path):
+    """Replace any trailer on the program data with one built from the parameters npz."""
+    trailer = build_anomaly_trailer(parameters_path)
+    with open(program_data_path, "rb") as f:
+        program_data = f.read()
+    magic, _, _, old_body_length, _ = TRAILER_FOOTER.unpack(
+        program_data[-TRAILER_FOOTER.size :]
+    )
+    if magic == b"ANR1":  # a trailer from an earlier run
+        program_data = program_data[: -TRAILER_FOOTER.size - old_body_length]
+    with open(program_data_path, "wb") as f:
+        f.write(program_data + trailer)
+    print(f"Anomaly trailer of {len(trailer)} bytes appended to {program_data_path}")
+
+
+def _build_demo_apps_anomaly(args, input_shape, output_shape, is_el):
+    """Build the anomaly model's info.yaml dict, and append the trailer to its program data."""
+    if list(input_shape) != [64, 40, 1] or math.prod(output_shape) != 128 or is_el:
+        sys.exit(
+            f"Error: an anomaly model takes 64 x 40 x 1 and gives 128 values, got "
+            f"{input_shape} and {output_shape}"
+        )
+    _append_anomaly_trailer(
+        os.path.join(args.output_dir, f"{args.prefix}_program_data.bin"),
+        args.anomaly_parameters,
+    )
+    # The keyword-only fields carry 0, so every model's info.yaml has the same keys.
+    return {
+        "app": args.prefix,
+        "flash_address": ANOMALY_FLASH_ADDRESS,
+        "input_shape": list(input_shape),
+        "output_shape": list(output_shape),
+        "mfcc_fs": 0.0,
+        "silence_class": 0,
+        "unknown_class": 0,
+        "inference_mode": "sync",
+        "edge_learning": {
+            "enabled": False,
+            "num_classes": 128,
+            "num_el_classes": 0,
+            "num_neurons": 1,
+        },
+    }
+
+
 # Per-app profiles. Each entry declares which CLI args the app requires and the
 # builder that turns args + model shapes into the info.yaml dict. Add new apps
 # (health_monitoring, security, ...) here; another app's info.yaml may carry
@@ -82,6 +209,10 @@ APP_PROFILES = {
             "inference_mode",
         ],
         "builder": _build_demo_apps,
+    },
+    "demo_apps_anomaly": {
+        "required": ["anomaly_parameters"],
+        "builder": _build_demo_apps_anomaly,
     },
 }
 
@@ -126,6 +257,7 @@ _CONFIG_SCHEMA = {
     "silence_class": ("silence_class", None),
     "unknown_class": ("unknown_class", None),
     "inference_mode": ("inference_mode", None),
+    "anomaly_parameters": ("anomaly_parameters", None),
 }
 
 

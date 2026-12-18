@@ -210,18 +210,21 @@ static model_meta_t current_meta;
 static const char* meta_hdr_paths[MODEL_SLOT_COUNT] = {
     [MODEL_SLOT_KWS] = "/ext/kws_model_hdr",
     [MODEL_SLOT_FALL] = "/ext/fall_model_hdr",
+    [MODEL_SLOT_ANOMALY] = "/ext/anomaly_model_hdr",
 };
 
 /* LittleFS file 2: raw program_info binary */
 static const char* model_info_paths[MODEL_SLOT_COUNT] = {
     [MODEL_SLOT_KWS] = "/ext/kws_model_info",
     [MODEL_SLOT_FALL] = "/ext/fall_model_info",
+    [MODEL_SLOT_ANOMALY] = "/ext/anomaly_model_info",
 };
 
 /* LittleFS file 3: model_data_meta_t (CRC, length, first bytes) */
 static const char* model_data_meta_paths[MODEL_SLOT_COUNT] = {
     [MODEL_SLOT_KWS] = "/ext/kws_model_data_hdr",
     [MODEL_SLOT_FALL] = "/ext/fall_model_data_hdr",
+    [MODEL_SLOT_ANOMALY] = "/ext/anomaly_model_data_hdr",
 };
 
 /**

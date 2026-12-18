@@ -55,7 +55,9 @@ typedef enum {
     CMD_CURRENT_START = 13,
     CMD_CURRENT_STOP = 14,
     CMD_KWS_STATE = 15,
-    CMD_IMU_CALIBRATE = 16
+    CMD_IMU_CALIBRATE = 16,
+    CMD_ANOMALY_RESULT = 17,
+    CMD_ANOMALY_MAP = 18
 } command_type_t;
 
 /* Structure representing a parsed command frame received from the host.

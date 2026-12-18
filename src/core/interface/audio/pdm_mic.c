@@ -299,6 +299,26 @@ int dmic_process(uint16_t* pcm, uint32_t passed_size, float* p_rms_val) {
 }
 
 extern int16_t orig_buf[];
+
+static audio_block_consumer_t volatile block_consumer;
+
+K_THREAD_STACK_DEFINE(capture_stack, CAPTURE_STACK_SIZE);
+static struct k_thread capture_thread;
+k_tid_t capture_tid;
+static atomic_t is_capture_thread_created;
+
+void dmic_capture_thread_start(void) {
+    if (atomic_cas(&is_capture_thread_created, 0, 1)) {
+        capture_tid =
+            k_thread_create(&capture_thread, capture_stack, CAPTURE_STACK_SIZE, dmic_capture_thread,
+                            NULL, NULL, NULL, CAPTURE_PRIORITY, K_USER, K_NO_WAIT);
+    }
+}
+
+void audio_set_block_consumer(audio_block_consumer_t consumer) {
+    block_consumer = consumer;
+}
+
 void dmic_capture_thread(void* a, void* b, void* c) {
 #if IS_ENABLED(CONFIG_WDT_ENABLE)
     wdt_enable_thread(DMIC_CAPTURE);
@@ -309,13 +329,22 @@ void dmic_capture_thread(void* a, void* b, void* c) {
 
     while (1) {
         if (dmic_read(dmic_dev, 0, &blk.data, &blk.size, READ_TIMEOUT) == 0) {
-            /* Push buffer pointer to processing thread */
-            if (k_msgq_put(&audio_msgq, &blk, K_NO_WAIT) != 0) {
-                /* Queue full → drop buffer safely */
-                LOG_WRN("audio_msgq is full");
-            }
+            audio_block_consumer_t consumer = block_consumer;
+            if (consumer != NULL) {
+                consumer((const int16_t*)blk.data, blk.size / BYTES_PER_SAMPLE);
+                /* The DC filter runs after the consumer, which takes raw samples, and sends
+                 * the command 9 waveform. */
+                float unused_rms_value;
+                dmic_process(blk.data, blk.size / BYTES_PER_SAMPLE, &unused_rms_value);
+            } else {
+                /* Push buffer pointer to processing thread */
+                if (k_msgq_put(&audio_msgq, &blk, K_NO_WAIT) != 0) {
+                    /* Queue full → drop buffer safely */
+                    LOG_WRN("audio_msgq is full");
+                }
 
-            memcpy((void*)orig_buf, blk.data, blk.size);
+                memcpy((void*)orig_buf, blk.data, blk.size);
+            }
             k_mem_slab_free(&mem_slab, blk.data);
             /*
              * Signal the LED indication thread roughly every ~120 ms regardless of

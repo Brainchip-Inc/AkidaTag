@@ -58,7 +58,8 @@ the LED thread updates the LED patterns from these values. The BLE services repo
 the connection and advertising. Keyword spotting reports inference while it runs
 inference that someone started from the phone or the console: it also runs from
 boot, and the RGB LED shows neither that inference nor its detections. Fall
-detection reports inference while it classifies IMU windows.
+detection reports inference while it classifies IMU windows, and anomaly detection
+while it listens to the microphone.
 
 **Note:**  
 `CMAKE_EXTRA_ARGS+=(-DCONFIG_DK_BOARD=n)` disables the onboard LED.
@@ -98,7 +99,7 @@ Revision 1 and the nRF5340 DK:
 | UPDATE_SUCCESS  | Both LEDs blink 3 times, then restore runtime state based on BLE status |
 | UPDATE_FAILED   | Green OFF, Red ON |
 | EL_SPEAK_PROMPT (AkidaTag board)  | Red LED solid ON during each "speak now" prompt window in the edge-learning 5-utterance flow; cleared as soon as speech is detected or the flow is aborted/completed. Green LED behavior preserved. |
-| DETECTED (AkidaTag board)| Red LED flashes ~500 ms on every keyword or fall detection for at-a-glance trigger confirmation. |
+| DETECTED (AkidaTag board)| Red LED flashes ~500 ms on every keyword, fall or anomaly detection for at-a-glance trigger confirmation. |
 
 Revision 2: the white LED shows the BLE link in every state, and the RGB LED shows
 the state.
@@ -111,13 +112,13 @@ the state.
 
 | State           | RGB LED |
 |-----------------|---------|
-| NORMAL_APP / BLE_CONNECTED | Yellow while keyword spotting or fall detection, started from the phone or the console, runs inference; otherwise off, including after boot |
+| NORMAL_APP / BLE_CONNECTED | Yellow while keyword spotting, fall detection or anomaly detection, started from the phone or the console, runs inference; otherwise off, including after boot |
 | MODEL_RECEIVING | Blue fast blink |
 | FLASH_WRITE / FLASH FULL_ERASE | Blue |
 | UPDATE_SUCCESS  | Green flashes 3 times, then the runtime state |
 | UPDATE_FAILED   | Red fast blink |
 | LEARN_SPEAK_NOW | Red during each "speak now" prompt window of edge learning, as on revision 1 |
-| DETECTED        | Green for 3 seconds (`LED_DETECTED_HOLD_MS`) on a keyword or a fall while the RGB LED shows inference, then back to the runtime state; nothing otherwise |
+| DETECTED        | Green for 3 seconds (`LED_DETECTED_HOLD_MS`) on a keyword, a fall or an anomaly while the RGB LED shows inference, then back to the runtime state; nothing otherwise |
 
 ### PDM MIC 
 This application uses the DMIC (PDM microphone) interface with PDM_CLK on P1.9 and PDM_DIN on P1.10.
@@ -819,6 +820,20 @@ unknown_class: 255                               # unused by fall detection
 inference_mode: sync
 ```
 
+An anomaly detection model uses the `demo_apps_anomaly` profile. It needs only
+`anomaly_parameters`, the parameters `.npz` the anomaly export writes. The profile places the model
+at `0x301000` and appends the trailer the firmware reads to `<model_name>_program_data.bin`.
+When the `.npz` holds `reference_map_limits`, the trailer also carries the map the phone draws:
+
+```yaml
+# .env/demo_apps/anomaly.yaml
+app: demo_apps_anomaly
+model_name: anomaly                              # selects the anomaly slot on the board
+output_dir: models/anomaly
+model_url: .env/models/anomaly_model.fbz         # supply your own local .fbz file or accessible URL
+anomaly_parameters: models/anomaly_export/anomaly_parameters.npz
+```
+
 ### Step 1 – Fetch & Convert the Model
 
 `fetch_model.py --config <file>` downloads the `.fbz` named by the config's `model_url` (or falls
@@ -850,8 +865,8 @@ The config keys read here are `model_name`, `output_dir`, `model_url`, `map_mode
 `generate_info.py --config <file>` builds an **app-specific** `info.yaml` from the shapes sidecar
 written in Step 1, then packs it together with the two `.bin` files into the model bundle `.zip`
 the phone app reads. It needs **no Akida SDK**, so it can run anywhere — e.g. on the host even when
-Step 1 ran in Docker. The profile is taken from the config's `app:` key (only `demo_apps` exists
-today); it decides which fields `info.yaml` carries.
+Step 1 ran in Docker. The profile is taken from the config's `app:` key, `demo_apps` or
+`demo_apps_anomaly`; it decides which fields `info.yaml` carries.
 
 ```bash
 cd AkidaTag
@@ -1284,8 +1299,8 @@ The scoring pipeline uses **dequantized inference** with **softmax EMA smoothing
 ### Fall Detection
 
 `src/core/common/fall_app.cpp` detects a fall from the ISM330 with a model on the AKD1500. The
-AKD1500 holds one model at a time, so fall detection and keyword spotting never run together:
-starting one stops the other and reprograms the AKD1500 from the started one's slot.
+AKD1500 holds one model at a time, so no two use cases run together: starting one stops the
+others and reprograms the AKD1500 from the started one's slot.
 
 - **Model and slot.** Upload a model named `fall` (see the `fall.yaml` config above). It is stored
   in its own slot, with program data at `0x201000`, so the keyword model stays stored. The model
@@ -1316,3 +1331,29 @@ commands in full. Fall detection stops when the phone disconnects.
 | `fall stop` | Stop fall detection; nothing else starts |
 | `fall calibrate` | Calibrate the IMU, with the tag lying still, flat and top side up |
 | `fall show` | Print whether it runs and is calibrated, and the window and detection counts |
+
+### Anomaly Detection
+
+`src/core/common/anomaly_app.cpp` flags machine sound unlike the machine's normal running, from
+the microphone and a model on the AKD1500. Like the other use cases, starting it stops the others.
+
+- **Model and slot.** Upload a model named `anomaly`, built with the `demo_apps_anomaly` profile
+  above. It is stored in its own slot, with program data at `0x301000`. The model takes a
+  `64 x 40 x 1` window and returns a 128-value embedding. The profile appends a trailer to the
+  program data: the reference rows, the input scales, the machine gate, the threshold, the
+  neighbour and median counts and, in version 2, one 2D map point per reference row. Installing
+  the model programs the AKD1500 and checks the trailer's footer and parameters, and nothing runs
+  afterwards. The board does not program the anomaly model at boot.
+- **Front end.** `src/core/common/anomaly_core.c` turns each 2 s of microphone audio into the
+  model's `64 x 40` input, scaled with the trailer's values. Its FFT is allocated from the heap at
+  the first start. The machine gate averages the level of the bands inside the trailer's gate
+  band; below the trailer's level the window reports machine off, is not scored, and the median
+  starts again.
+- **Scoring.** A window's score is the mean cosine distance from its embedding to the nearest
+  reference rows, over the trailer's threshold. The median of the last scores decides: above 1 is
+  an anomaly, otherwise normal. The phone sees both scores as percent, at most 999.
+
+Over Bluetooth, `8:anomaly,1` starts anomaly detection and `10:anomaly,0` stops it, each window
+arrives as command 17, and `18` asks for the map. `docs/developer-guide.md` describes the
+commands in full. Anomaly detection stops when the phone disconnects, and it has no shell
+commands.

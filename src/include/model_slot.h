@@ -30,6 +30,34 @@ int model_slot_program(int slot, model_meta_t* meta, model_data_meta_t* data_met
                        uint8_t* can_learn);
 
 /**
+ * @brief Program a slot's model as model_slot_program() does, then check it has
+ *        the shape its use case feeds it and no learning layer.
+ *
+ * @param slot       Model slot to program.
+ * @param rows       Input rows the use case sends.
+ * @param columns    Input columns the use case sends; the input has one channel.
+ * @param outputs    Values the use case reads from one inference.
+ * @param meta       Receives the stored header.
+ * @param data_meta  Receives the stored program data record.
+ * @return 0, -ENOENT when the slot holds no model, or -EIO, also when the shape
+ *         is another or the model can learn.
+ */
+int model_slot_program_fixed_shape(int slot, uint32_t rows, uint32_t columns, uint32_t outputs,
+                                   model_meta_t* meta, model_data_meta_t* data_meta);
+
+/**
+ * @brief Queue work on the inference thread, which every use case beside
+ *        keyword spotting shares as only one of them runs at a time.
+ *
+ * The thread starts at boot. Work runs in the order it was queued, off the
+ * thread that sampled its input.
+ *
+ * @param work  Work item to run; queueing one that is already queued does nothing.
+ */
+struct k_work;
+void model_slot_submit(struct k_work* work);
+
+/**
  * @brief Slot whose model the AKD1500 holds.
  *
  * @return The slot, or -1 when the AKD1500 holds no model.

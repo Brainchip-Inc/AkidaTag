@@ -37,9 +37,6 @@ LOG_MODULE_REGISTER(fall_app, LOG_LEVEL_INF);
 #define FALL_IMU_ACC_FS ISM_XL_FS_8G
 #define FALL_IMU_GYRO_FS ISM_G_FS_1000DPS
 
-#define FALL_QUEUE_STACK_SIZE 4096
-#define FALL_QUEUE_PRIORITY 7
-
 /* The feature normalization the model was trained with, in the feature order
  * ax, ay, az, |a|, gx, gy, gz, |g|, with acceleration in g and angular rate in
  * dps. */
@@ -82,9 +79,6 @@ static uint32_t falls_detected;
 static float last_probability;
 static float smoothed_probability;
 
-K_THREAD_STACK_DEFINE(fall_queue_stack, FALL_QUEUE_STACK_SIZE);
-static struct k_work_q fall_queue;
-
 static void inference_handler(struct k_work* work);
 static void calibration_handler(struct k_work* work);
 static K_WORK_DEFINE(inference_work, inference_handler);
@@ -116,7 +110,7 @@ static void submit_window(void) {
     size_t older = FALL_APP_WINDOW_LEN - window_next;
     memcpy(input[0], window[window_next], older * sizeof(window[0]));
     memcpy(input[older], window[0], window_next * sizeof(window[0]));
-    k_work_submit_to_queue(&fall_queue, &inference_work);
+    model_slot_submit(&inference_work);
 }
 
 /**
@@ -184,23 +178,12 @@ static void stop_capture(void) {
 static int program_fall_model(void) {
     model_meta_t meta;
     model_data_meta_t data_meta;
-    uint8_t can_learn = 0;
 
     model_ready = false;
-    int rc = model_slot_program(MODEL_SLOT_FALL, &meta, &data_meta, &can_learn);
-    if (rc != 0) {
-        return rc;
-    }
-    uint32_t outputs = meta.output_shape[0] * meta.output_shape[1] * meta.output_shape[2];
-    if (meta.input_shape[0] != FALL_APP_WINDOW_LEN || meta.input_shape[1] != FALL_APP_FEATURES ||
-        meta.input_shape[2] != 1 || outputs != FALL_APP_CLASS_COUNT || can_learn) {
-        LOG_ERR("fall model takes %ux%ux%u with %u outputs; fall detection needs %ux%ux1 with %u",
-                meta.input_shape[0], meta.input_shape[1], meta.input_shape[2], outputs,
-                FALL_APP_WINDOW_LEN, FALL_APP_FEATURES, FALL_APP_CLASS_COUNT);
-        return -EIO;
-    }
-    model_ready = true;
-    return 0;
+    int rc = model_slot_program_fixed_shape(MODEL_SLOT_FALL, FALL_APP_WINDOW_LEN, FALL_APP_FEATURES,
+                                            FALL_APP_CLASS_COUNT, &meta, &data_meta);
+    model_ready = rc == 0;
+    return rc;
 }
 
 /**
@@ -310,13 +293,6 @@ static void calibration_handler(struct k_work* work) {
     }
 }
 
-extern "C" void fall_app_init(void) {
-    const struct k_work_queue_config config = {.name = "fall_app"};
-
-    k_work_queue_start(&fall_queue, fall_queue_stack, K_THREAD_STACK_SIZEOF(fall_queue_stack),
-                       FALL_QUEUE_PRIORITY, &config);
-}
-
 extern "C" int fall_app_start(void) {
     int rc = 0;
 
@@ -361,7 +337,7 @@ extern "C" bool fall_app_is_running(void) {
 }
 
 extern "C" void fall_app_calibrate(void) {
-    k_work_submit_to_queue(&fall_queue, &calibration_work);
+    model_slot_submit(&calibration_work);
 }
 
 extern "C" bool fall_app_is_calibrated(void) {
