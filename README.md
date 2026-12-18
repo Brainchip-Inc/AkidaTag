@@ -36,7 +36,7 @@
 </p>
 
 **AkidaTag** is an ultra-low-power AIoT platform built on a Nordic Semiconductor
-**nRF5340** and BrainChip's **Akida™ AKD1500** AI accelerator. This repository is its
+**nRF5340** and BrainChip's **Akida™ AKD1500** AI co-processor. This repository is its
 embedded firmware: an nRF Connect SDK (Zephyr) application that brings the board up,
 captures sensor data, runs inference on the AKD1500 and talks to the
 [BrainChip Connect](https://github.com/Brainchip-Inc/BrainChip-Connect) phone app over
@@ -166,7 +166,7 @@ The two parts:
 - [nRF5340](https://www.nordicsemi.com/Products/nRF5340), Nordic Semiconductor's dual-core
   Bluetooth Low Energy SoC
 - [AKD1500](https://brainchip.com/wp-content/uploads/2025/10/AKD1500-Product-Brief-V2.4-Oct.25.pdf),
-  BrainChip's Akida™ neuromorphic AI accelerator
+  BrainChip's Akida™ neuromorphic AI co-processor
 
 ## Hardware-in-the-loop testing
 
