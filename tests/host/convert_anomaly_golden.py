@@ -3,7 +3,7 @@
     python3 convert_anomaly_golden.py <export directory> <output directory>
 
 - golden_windows.bin: uint32 window count, then per window int16[32000] audio, uint8[64][40]
-  model input, float32[128] embedding, float32 window score and float32 pump gate statistic.
+  model input, float32[128] embedding, float32 window score and float32 machine gate statistic.
   Little-endian, no padding.
 - anomaly_trailer.bin: the trailer generate_info.py appends to the model's program data.
 

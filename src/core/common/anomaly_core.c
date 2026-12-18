@@ -71,15 +71,15 @@ static double band_centre_hz(int band) {
     return 700.0 * expm1(((double)(band + 1) * step + lowest) / 1127.0);
 }
 
-static bool band_in_pump_gate(const anomaly_parameters_t* p, int band) {
-    return band_centre_hz(band) >= (double)p->pump_gate_low_hz &&
-           band_centre_hz(band) <= (double)p->pump_gate_high_hz;
+static bool band_in_machine_gate(const anomaly_parameters_t* p, int band) {
+    return band_centre_hz(band) >= (double)p->machine_gate_low_hz &&
+           band_centre_hz(band) <= (double)p->machine_gate_high_hz;
 }
 
-int anomaly_pump_gate_band_count(const anomaly_parameters_t* parameters) {
+int anomaly_machine_gate_band_count(const anomaly_parameters_t* parameters) {
     int count = 0;
     for (int band = 0; band < ANOMALY_BANDS; band++) {
-        count += band_in_pump_gate(parameters, band);
+        count += band_in_machine_gate(parameters, band);
     }
     return count;
 }
@@ -95,7 +95,8 @@ static uint8_t scale_to_byte(float value, float low, float high) {
 
 /* Each band's frames less its mean, then its mean as the two level rows, as bytes. */
 static void finish_window(const anomaly_window_t* window, const anomaly_parameters_t* p,
-                          uint8_t model_input[ANOMALY_ROWS][ANOMALY_BANDS], float* pump_gate_out) {
+                          uint8_t model_input[ANOMALY_ROWS][ANOMALY_BANDS],
+                          float* machine_gate_out) {
     float gate_sum = 0.0f;
     int gate_band_count = 0;
     for (int band = 0; band < ANOMALY_BANDS; band++) {
@@ -112,18 +113,19 @@ static void finish_window(const anomaly_window_t* window, const anomaly_paramete
             band_centre_hz(band) >= (double)p->level_rows_min_hz
                 ? scale_to_byte(band_mean, p->level_scale_low, p->level_scale_high)
                 : 0;
-        if (band_in_pump_gate(p, band)) {
+        if (band_in_machine_gate(p, band)) {
             gate_sum += band_mean;
             gate_band_count++;
         }
     }
-    *pump_gate_out = gate_band_count > 0 ? gate_sum / (float)gate_band_count : NAN;
+    *machine_gate_out = gate_band_count > 0 ? gate_sum / (float)gate_band_count : NAN;
 }
 
 /* Frame t is samples 512 t to 512 t + 639 of the 32000; the last 128 samples belong to none. */
 bool anomaly_window_push(anomaly_window_t* window, const anomaly_parameters_t* parameters,
                          const int16_t* samples, size_t sample_count,
-                         uint8_t model_input[ANOMALY_ROWS][ANOMALY_BANDS], float* pump_gate_out) {
+                         uint8_t model_input[ANOMALY_ROWS][ANOMALY_BANDS],
+                         float* machine_gate_out) {
     bool window_ended = false;
     for (size_t i = 0; i < sample_count; i++) {
         if (window->frame_count < ANOMALY_FRAMES) {
@@ -136,7 +138,7 @@ bool anomaly_window_push(anomaly_window_t* window, const anomaly_parameters_t* p
             }
         }
         if (++window->window_fill == ANOMALY_WINDOW_SAMPLES) {
-            finish_window(window, parameters, model_input, pump_gate_out);
+            finish_window(window, parameters, model_input, machine_gate_out);
             window->frame_fill = window->frame_count = window->window_fill = 0;
             window_ended = true;
         }
@@ -229,22 +231,23 @@ static float push_score_and_take_median(anomaly_detector_t* d, float score) {
     return count % 2 ? sorted[count / 2] : sorted[count / 2 - 1] / 2.0f + sorted[count / 2] / 2.0f;
 }
 
-bool anomaly_gate_is_open(const anomaly_detector_t* detector, float pump_gate_statistic) {
-    return isfinite(pump_gate_statistic) &&
-           !(pump_gate_statistic < detector->parameters.pump_gate_level);
+bool anomaly_gate_is_open(const anomaly_detector_t* detector, float machine_gate_statistic) {
+    return isfinite(machine_gate_statistic) &&
+           !(machine_gate_statistic < detector->parameters.machine_gate_level);
 }
 
-anomaly_state_t anomaly_detector_decide(anomaly_detector_t* detector, float pump_gate_statistic,
+anomaly_state_t anomaly_detector_decide(anomaly_detector_t* detector, float machine_gate_statistic,
                                         const float* embedding) {
-    if (anomaly_gate_is_open(detector, pump_gate_statistic) && embedding != NULL &&
+    if (anomaly_gate_is_open(detector, machine_gate_statistic) && embedding != NULL &&
         score_window(detector, embedding)) {
         detector->median_score = push_score_and_take_median(detector, detector->window_score);
-        return detector->median_score > 1.0f ? STATE_ANOMALY : STATE_NORMAL;
+        return detector->median_score > 1.0f ? ANOMALY_STATE_ANOMALY : ANOMALY_STATE_NORMAL;
     }
     detector->recent_score_count = detector->next_score_index = 0; /* the median starts again */
-    return isfinite(pump_gate_statistic) && !anomaly_gate_is_open(detector, pump_gate_statistic)
-               ? STATE_PUMP_OFF
-               : STATE_NOT_SCORING;
+    return isfinite(machine_gate_statistic) &&
+                   !anomaly_gate_is_open(detector, machine_gate_statistic)
+               ? ANOMALY_STATE_MACHINE_OFF
+               : ANOMALY_STATE_NOT_SCORING;
 }
 
 /* A score above the threshold never shows as 100 or below. */
@@ -259,17 +262,17 @@ static unsigned score_times_100(float score) {
     return score > 1.0f && rounded < 101 ? 101 : (unsigned)rounded;
 }
 
-/* "17:P,-,-,-\r" with the pump off, "17:E,-,-,-\r" for a window that could not be scored, or
+/* "17:O,-,-,-\r" with the machine off, "17:E,-,-,-\r" for a window that could not be scored, or
  * "17:<N or A>,<median x 100>,<window x 100>,<row>;...;<row>\r". */
 int anomaly_format_result(const anomaly_detector_t* detector, anomaly_state_t state, char* out,
                           size_t out_size) {
-    if (state != STATE_NORMAL && state != STATE_ANOMALY) {
-        const int length =
-            snprintf(out, out_size, "17:%c,-,-,-\r", state == STATE_PUMP_OFF ? 'P' : 'E');
+    if (state != ANOMALY_STATE_NORMAL && state != ANOMALY_STATE_ANOMALY) {
+        const int length = snprintf(out, out_size, "17:%c,-,-,-\r",
+                                    state == ANOMALY_STATE_MACHINE_OFF ? 'O' : 'E');
         return length < (int)out_size ? length : -1;
     }
     int length =
-        snprintf(out, out_size, "17:%c,%u,%u,", state == STATE_ANOMALY ? 'A' : 'N',
+        snprintf(out, out_size, "17:%c,%u,%u,", state == ANOMALY_STATE_ANOMALY ? 'A' : 'N',
                  score_times_100(detector->median_score), score_times_100(detector->window_score));
     const int neighbour_count = detector->parameters.neighbour_count;
     for (int i = 0; i < neighbour_count && length < (int)out_size; i++) {

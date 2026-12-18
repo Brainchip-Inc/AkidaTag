@@ -30,7 +30,7 @@ fed a recording.*
 | Step | What happens |
 | --- | --- |
 | 1. Listen | One microphone at 16 kHz is cut into 2 s windows of 32,000 samples. The microphone gain is set to `0x48`, +16 dB, while the demo runs and restored when it is stopped or the phone disconnects. A window that ends while the previous one is still being scored is dropped and sends no frame. |
-| 2. Gate | The mean log-mel level of the bands where the pump is loud is compared with a gate level. Below it the window is PUMP OFF: the chip is not run and the median history is cleared. |
+| 2. Gate | The mean log-mel level of the bands where the machine is loud is compared with a gate level. Below it the window is MACHINE OFF: the chip is not run and the median history is cleared. |
 | 3. Front end | 62 frames of 640 samples at a hop of 512 give 40 log-mel bands from 20 Hz to 4 kHz. Each band's mean over the window is subtracted, which keeps the change within the 2 s. Two extra identical rows carry each band's mean level over the window for bands centred at or above the package's level-row frequency, 1 kHz in the current package, and 0 for the bands below. The result is the network's 64 x 40 input bytes. |
 | 4. Embed | One network on the AKD1500 turns the 64 x 40 bytes into 128 numbers. |
 | 5. Score | The mean cosine distance from those 128 numbers to the nearest stored normal vectors, divided by a stored threshold. A score of 1.0 is the line. |
@@ -54,8 +54,8 @@ of the current package.
 | Nearest neighbours scored | 2 |
 | Threshold, cosine distance | 0.2169 |
 | Scores in the median | 10, about 20 s of sound |
-| Pump gate bands | 2,486 to 2,792 Hz |
-| Pump gate level | -3.45 |
+| Machine gate bands | 2,486 to 2,792 Hz |
+| Machine gate level | -3.45 |
 | Level rows | bands centred at or above 1,000 Hz |
 
 ### What the scores look like
@@ -128,8 +128,8 @@ scores:
 ```
 
 The state is `N` or `A`. Each score is a percent of the threshold, capped at 999. The nearest rows
-are the stored vectors the score was taken over, nearest first, such as `212;37`. A pump off
-window reads `17:P,-,-,-` and a window that could not be scored reads `17:E,-,-,-`. Command 18
+are the stored vectors the score was taken over, nearest first, such as `212;37`. A machine off
+window reads `17:O,-,-,-` and a window that could not be scored reads `17:E,-,-,-`. Command 18
 from the phone asks for the 2D map, which the tag sends from RAM as a multi-frame reply. The map
 is loaded when the model is programmed, at install or at a start, so after a reboot the tag
 answers `18:0,0;` until anomaly detection has been started. A start
@@ -143,7 +143,7 @@ The full protocol is in section 12 of the [developer guide](developer-guide.md).
 - A package whose trailer footer is missing or malformed, whose settings are out of range, which
   carries more than 400 stored vectors or a stored vector of zeros, or whose model shape is wrong,
   is refused at install and at start.
-- A gate statistic that is not finite is never read as PUMP OFF.
+- A gate statistic that is not finite is never read as MACHINE OFF.
 
 ## Where the code lives
 

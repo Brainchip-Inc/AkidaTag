@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 #define ANOMALY_APP_CLASS_COUNT 3
-#define ANOMALY_APP_CLASS_LABELS "normal;anomaly;pump off"
+#define ANOMALY_APP_CLASS_LABELS "normal;anomaly;machine off"
 
 /* 0, also when already running; -ENOENT when no anomaly model is stored; -EIO when it cannot be
  * programmed or its shape or trailer is wrong; or the microphone error. */

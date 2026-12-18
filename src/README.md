@@ -1339,15 +1339,15 @@ the microphone and a model on the AKD1500. Like the other use cases, starting it
 - **Model and slot.** Upload a model named `anomaly`, built with the `demo_apps_anomaly` profile
   above. It is stored in its own slot, with program data at `0x301000`. The model takes a
   `64 x 40 x 1` window and returns a 128-value embedding. The profile appends a trailer to the
-  program data: the reference rows, the input scales, the pump gate, the threshold, the
+  program data: the reference rows, the input scales, the machine gate, the threshold, the
   neighbour and median counts and, in version 2, one 2D map point per reference row. Installing
   the model programs the AKD1500 and checks the trailer's footer and parameters, and nothing runs
   afterwards. The board does not program the anomaly model at boot.
 - **Front end.** `src/core/common/anomaly_core.c` turns each 2 s of microphone audio into the
   model's `64 x 40` input, scaled with the trailer's values. Its FFT is allocated from the heap at
-  the first start. The pump gate averages the level of the bands inside the trailer's pump band;
-  below the trailer's level the window reports pump off, is not scored, and the median starts
-  again.
+  the first start. The machine gate averages the level of the bands inside the trailer's gate
+  band; below the trailer's level the window reports machine off, is not scored, and the median
+  starts again.
 - **Scoring.** A window's score is the mean cosine distance from its embedding to the nearest
   reference rows, over the trailer's threshold. The median of the last scores decides: above 1 is
   an anomaly, otherwise normal. The phone sees both scores as percent, at most 999.

@@ -77,11 +77,17 @@ ANOMALY_TRAILER_FLOATS = (
     "level_scale_low",
     "level_scale_high",
     "level_rows_min_hz",
-    "pump_gate_low_hz",
-    "pump_gate_high_hz",
-    "pump_gate_level",
+    "machine_gate_low_hz",
+    "machine_gate_high_hz",
+    "machine_gate_level",
     "threshold",
 )
+# The export's .npz keeps its own key names for these trailer fields.
+ANOMALY_NPZ_KEYS = {
+    "machine_gate_low_hz": "pump_gate_low_hz",
+    "machine_gate_high_hz": "pump_gate_high_hz",
+    "machine_gate_level": "pump_gate_level",
+}
 # MAX_REFERENCE_ROWS in src/core/common/anomaly_app.cpp
 ANOMALY_MAX_REFERENCE_ROWS = 400
 TRAILER_FOOTER = struct.Struct("<4sHHII")
@@ -108,7 +114,11 @@ def build_anomaly_trailer(parameters_path):
         sys.exit("Error: self_test_input must be uint8 [64, 40]")
     body = (
         struct.pack(
-            "<9f", *(float(parameters[name]) for name in ANOMALY_TRAILER_FLOATS)
+            "<9f",
+            *(
+                float(parameters[ANOMALY_NPZ_KEYS.get(name, name)])
+                for name in ANOMALY_TRAILER_FLOATS
+            ),
         )
         + struct.pack(
             "<4H",

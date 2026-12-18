@@ -65,9 +65,9 @@ static K_WORK_DEFINE(map_work, map_work_handler);
 static K_MUTEX_DEFINE(window_lock);
 static anomaly_window_t window;
 static uint8_t captured_input[ANOMALY_ROWS][ANOMALY_BANDS];
-static float captured_pump_gate;
+static float captured_machine_gate;
 static uint8_t __aligned(4) worker_input[ANOMALY_ROWS][ANOMALY_BANDS];
-static float worker_pump_gate;
+static float worker_machine_gate;
 static atomic_t worker_busy;
 static void score_work_handler(struct k_work* work);
 static K_WORK_DEFINE(score_work, score_work_handler);
@@ -85,7 +85,7 @@ static bool parameters_are_valid(const anomaly_parameters_t* p) {
            p->neighbour_count >= 1 && p->neighbour_count <= ANOMALY_MAX_NEIGHBOURS &&
            p->neighbour_count <= p->reference_count && p->median_window_count >= 1 &&
            p->median_window_count <= ANOMALY_MAX_MEDIAN_WINDOWS &&
-           anomaly_pump_gate_band_count(p) > 0;
+           anomaly_machine_gate_band_count(p) > 0;
 }
 
 /* Reads the trailer's parameters and reference rows. 0 or -EIO.
@@ -154,10 +154,10 @@ static int program_anomaly_model(void) {
 static void consume_block(const int16_t* samples, size_t sample_count) {
     k_mutex_lock(&window_lock, K_FOREVER);
     if (running && anomaly_window_push(&window, &parameters, samples, sample_count, captured_input,
-                                       &captured_pump_gate)) {
+                                       &captured_machine_gate)) {
         if (atomic_cas(&worker_busy, 0, 1)) {
             memcpy(worker_input, captured_input, sizeof(worker_input));
-            worker_pump_gate = captured_pump_gate;
+            worker_machine_gate = captured_machine_gate;
             model_slot_submit(&score_work);
         } else {
             LOG_WRN("anomaly window dropped: the last one is still being scored");
@@ -185,7 +185,7 @@ static void send_result(anomaly_state_t state) {
     }
 }
 
-/* Caller holds state_lock. Embeds the window when the pump runs, decides and sends. */
+/* Caller holds state_lock. Embeds the window when the machine runs, decides and sends. */
 static void score_and_send_window(void) {
     static float embedding[ANOMALY_EMBEDDING_LENGTH];
     const float* embedding_or_null = NULL;
@@ -196,10 +196,10 @@ static void score_and_send_window(void) {
         LOG_WRN("The AKD1500 no longer holds the anomaly model, anomaly detection stopped");
         audio_set_block_consumer(NULL);
         running = false;
-        send_result(STATE_NOT_SCORING);
+        send_result(ANOMALY_STATE_NOT_SCORING);
         return;
     }
-    if (anomaly_gate_is_open(&detector, worker_pump_gate)) {
+    if (anomaly_gate_is_open(&detector, worker_machine_gate)) {
         model_slot_lock();
         if (model_slot_loaded() == MODEL_SLOT_ANOMALY && model_ready) {
             akd_wake_get();
@@ -213,7 +213,7 @@ static void score_and_send_window(void) {
         }
         model_slot_unlock();
     }
-    send_result(anomaly_detector_decide(&detector, worker_pump_gate, embedding_or_null));
+    send_result(anomaly_detector_decide(&detector, worker_machine_gate, embedding_or_null));
 }
 
 static void score_work_handler(struct k_work* work) {
