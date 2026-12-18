@@ -95,7 +95,7 @@ The nRF5340's USB interface, VBUS pin and NFC antenna interface are not used on 
 
 ### 3.2 AI co-processor: AKD1500
 
-The BrainChip AKD1500 is an event-based neuromorphic AI accelerator built on the Akida
+The BrainChip AKD1500 is an event-based neuromorphic AI co-processor built on the Akida
 neuron fabric. On AkidaTag it is used as an SPI-attached co-processor: the host loads a
 compiled model into it, streams pre-processed sensor data in, and reads inference results
 back. The chip can learn new classes on the device.

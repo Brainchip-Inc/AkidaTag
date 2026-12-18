@@ -62,7 +62,7 @@
 <text x="505.0" y="233.6" text-anchor="middle" font-family="Sora, Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#FFFFFF">with BLE</text>
 <rect x="650" y="110" width="210" height="200" rx="8" fill="#002E72" stroke="#002E72" stroke-width="1.5"/>
 <text x="755.0" y="205.3" text-anchor="middle" font-family="Sora, Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="600" fill="#FFFFFF">AKD1500</text>
-<text x="755.0" y="224.2" text-anchor="middle" font-family="Sora, Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#FFFFFF">AI accelerator</text>
+<text x="755.0" y="224.2" text-anchor="middle" font-family="Sora, Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#FFFFFF">AI Co-Processor</text>
 <rect x="460" y="430" width="150" height="60" rx="8" fill="#BFC6D6" stroke="#323F4F" stroke-width="1.5"/>
 <text x="535.0" y="455.6" text-anchor="middle" font-family="Sora, Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" fill="#000000">Flash</text>
 <text x="535.0" y="473.2" text-anchor="middle" font-family="Sora, Inter, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="400" fill="#000000">(MCU)</text>
