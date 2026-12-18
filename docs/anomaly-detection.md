@@ -75,14 +75,14 @@ after it stopped.*
 
 ## Build the model package
 
-The package is built from an export directory that holds the converted model and
-`anomaly_parameters.npz`. Create the git-ignored config `.env/demo_apps/anomaly.yaml`:
+The package is built from the model file and the `anomaly_parameters.npz` the anomaly export
+writes. Create the git-ignored config `.env/demo_apps/anomaly.yaml`:
 
 ```yaml
 app: demo_apps_anomaly
 model_name: anomaly
 output_dir: models/anomaly
-model_url: models/anomaly_export/model_akida_2_17.fbz
+model_url: .env/models/anomaly_model.fbz
 anomaly_parameters: models/anomaly_export/anomaly_parameters.npz
 ```
 
