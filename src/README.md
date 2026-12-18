@@ -58,7 +58,8 @@ the LED thread updates the LED patterns from these values. The BLE services repo
 the connection and advertising. Keyword spotting reports inference while it runs
 inference that someone started from the phone or the console: it also runs from
 boot, and the RGB LED shows neither that inference nor its detections. Fall
-detection reports inference while it classifies IMU windows.
+detection reports inference while it classifies IMU windows, and anomaly detection
+while it listens to the microphone.
 
 **Note:**  
 `CMAKE_EXTRA_ARGS+=(-DCONFIG_DK_BOARD=n)` disables the onboard LED.
@@ -98,7 +99,7 @@ Revision 1 and the nRF5340 DK:
 | UPDATE_SUCCESS  | Both LEDs blink 3 times, then restore runtime state based on BLE status |
 | UPDATE_FAILED   | Green OFF, Red ON |
 | EL_SPEAK_PROMPT (AkidaTag board)  | Red LED solid ON during each "speak now" prompt window in the edge-learning 5-utterance flow; cleared as soon as speech is detected or the flow is aborted/completed. Green LED behavior preserved. |
-| DETECTED (AkidaTag board)| Red LED flashes ~500 ms on every keyword or fall detection for at-a-glance trigger confirmation. |
+| DETECTED (AkidaTag board)| Red LED flashes ~500 ms on every keyword, fall or anomaly detection for at-a-glance trigger confirmation. |
 
 Revision 2: the white LED shows the BLE link in every state, and the RGB LED shows
 the state.
@@ -111,13 +112,13 @@ the state.
 
 | State           | RGB LED |
 |-----------------|---------|
-| NORMAL_APP / BLE_CONNECTED | Yellow while keyword spotting or fall detection, started from the phone or the console, runs inference; otherwise off, including after boot |
+| NORMAL_APP / BLE_CONNECTED | Yellow while keyword spotting, fall detection or anomaly detection, started from the phone or the console, runs inference; otherwise off, including after boot |
 | MODEL_RECEIVING | Blue fast blink |
 | FLASH_WRITE / FLASH FULL_ERASE | Blue |
 | UPDATE_SUCCESS  | Green flashes 3 times, then the runtime state |
 | UPDATE_FAILED   | Red fast blink |
 | LEARN_SPEAK_NOW | Red during each "speak now" prompt window of edge learning, as on revision 1 |
-| DETECTED        | Green for 3 seconds (`LED_DETECTED_HOLD_MS`) on a keyword or a fall while the RGB LED shows inference, then back to the runtime state; nothing otherwise |
+| DETECTED        | Green for 3 seconds (`LED_DETECTED_HOLD_MS`) on a keyword, a fall or an anomaly while the RGB LED shows inference, then back to the runtime state; nothing otherwise |
 
 ### PDM MIC 
 This application uses the DMIC (PDM microphone) interface with PDM_CLK on P1.9 and PDM_DIN on P1.10.

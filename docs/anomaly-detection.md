@@ -136,6 +136,11 @@ answers `18:0,0;` until anomaly detection has been started. A start
 that fails is answered with `8:ERR:no_model` when no anomaly model is stored, or `8:ERR:failed`.
 The full protocol is in section 12 of the [developer guide](developer-guide.md).
 
+The tag's LED shows the demo the way it shows the others: on a revision 2 tag the RGB LED is
+yellow while anomaly detection runs and green for about three seconds after each ANOMALY window,
+and on a revision 1 tag the red LED flashes for each one. See
+[What the LEDs mean](user-guide.md#2-what-the-leds-mean).
+
 ## Safeguards
 
 - The model's program data, trailer included, is CRC-checked during the transfer and again when

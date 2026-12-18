@@ -166,12 +166,13 @@ static void consume_block(const int16_t* samples, size_t sample_count) {
     k_mutex_unlock(&window_lock);
 }
 
-/* Caller holds state_lock. */
+/* Caller holds state_lock. Also clears anomaly detection's running inference on the LED. */
 static void stop_listening(void) {
     stop_dmic();
     audio_set_block_consumer(NULL);
     audio_set_mic_gain(gain_before_start);
     running = false;
+    led_set_inference(LED_INFERENCE_ANOMALY, false);
 }
 
 /* Sends a window's state to a phone that started a card. A window that could not be scored is
@@ -185,7 +186,16 @@ static void send_result(anomaly_state_t state) {
     }
 }
 
-/* Caller holds state_lock. Embeds the window when the machine runs, decides and sends. */
+/* Shows a detected anomaly on the LED, as fall detection shows a fall. */
+static void show_anomaly(void) {
+#ifdef CONFIG_AKIDATAG_BOARD
+    led_set_state(LED_STATE_DETECTED);
+    k_sem_give(&led_sem);
+#endif
+}
+
+/* Caller holds state_lock. Embeds the window when the machine runs, decides, sends and shows an
+ * anomaly on the LED. */
 static void score_and_send_window(void) {
     static float embedding[ANOMALY_EMBEDDING_LENGTH];
     const float* embedding_or_null = NULL;
@@ -196,6 +206,7 @@ static void score_and_send_window(void) {
         LOG_WRN("The AKD1500 no longer holds the anomaly model, anomaly detection stopped");
         audio_set_block_consumer(NULL);
         running = false;
+        led_set_inference(LED_INFERENCE_ANOMALY, false);
         send_result(ANOMALY_STATE_NOT_SCORING);
         return;
     }
@@ -213,7 +224,12 @@ static void score_and_send_window(void) {
         }
         model_slot_unlock();
     }
-    send_result(anomaly_detector_decide(&detector, worker_machine_gate, embedding_or_null));
+    const anomaly_state_t state =
+        anomaly_detector_decide(&detector, worker_machine_gate, embedding_or_null);
+    send_result(state);
+    if (state == ANOMALY_STATE_ANOMALY) {
+        show_anomaly();
+    }
 }
 
 static void score_work_handler(struct k_work* work) {
@@ -290,7 +306,9 @@ extern "C" int anomaly_app_start(void) {
                 dmic_capture_thread_start();
                 running = true;
                 rc = dmic_start();
-                if (rc != 0) {
+                if (rc == 0) {
+                    led_set_inference(LED_INFERENCE_ANOMALY, true);
+                } else {
                     stop_listening();
                 }
             }

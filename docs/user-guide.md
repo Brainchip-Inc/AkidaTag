@@ -46,21 +46,21 @@ planned. The DFU button is not needed for anything in this guide.
 A revision 2 tag has a white LED and an RGB LED. The white LED shows the Bluetooth
 connection and the RGB LED shows what the tag is doing.
 
-| What you see                      | What it means                                                          |
-| --------------------------------- | ---------------------------------------------------------------------- |
-| White blinks                      | The tag is on and waiting for a phone to connect.                      |
-| White on                          | The app is connected.                                                  |
-| RGB yellow                        | You started keyword spotting or fall detection, and it is running.     |
-| RGB green for about three seconds | The running demo detected a keyword or a fall.                         |
-| RGB red, white as before          | The tag is in an edge-learning session, listening for a word to learn. |
-| RGB blue blinks quickly           | A model is being received from the app.                                |
-| RGB blue                          | The model is being written to the tag's flash memory.                  |
-| RGB green blinks three times      | The model was stored.                                                  |
-| RGB red blinks quickly            | A model transfer failed. See [Troubleshooting](#9-troubleshooting).    |
-| RGB red steady, white off         | The tag is in its update mode over USB.                                |
+| What you see                      | What it means                                                                         |
+| --------------------------------- | ------------------------------------------------------------------------------------- |
+| White blinks                      | The tag is on and waiting for a phone to connect.                                     |
+| White on                          | The app is connected.                                                                 |
+| RGB yellow                        | You started keyword spotting, fall detection or anomaly detection, and it is running. |
+| RGB green for about three seconds | The running demo detected a keyword, a fall or an anomaly.                            |
+| RGB red, white as before          | The tag is in an edge-learning session, listening for a word to learn.                |
+| RGB blue blinks quickly           | A model is being received from the app.                                               |
+| RGB blue                          | The model is being written to the tag's flash memory.                                 |
+| RGB green blinks three times      | The model was stored.                                                                 |
+| RGB red blinks quickly            | A model transfer failed. See [Troubleshooting](#9-troubleshooting).                   |
+| RGB red steady, white off         | The tag is in its update mode over USB.                                               |
 
-After the tag starts, the RGB LED stays off until you start keyword spotting or fall
-detection in the app.
+After the tag starts, the RGB LED stays off until you start keyword spotting, fall detection
+or anomaly detection in the app.
 
 A revision 1 tag has a green LED and a red LED.
 
@@ -68,7 +68,7 @@ A revision 1 tag has a green LED and a red LED.
 | ------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
 | Green blinks slowly, red off         | The tag is running and waiting for a phone to connect.                                                         |
 | Green on, red off                    | The app is connected.                                                                                          |
-| Red flashes for about half a second  | The tag detected a keyword.                                                                                    |
+| Red flashes for about half a second  | The running demo detected a keyword, a fall or an anomaly.                                                     |
 | Red on, green as before              | The tag is in an edge-learning session, listening for a word to learn.                                         |
 | Green on, red blinks quickly         | A model is being received from the app.                                                                        |
 | Green on, red on                     | The model is being written to the tag's flash memory.                                                          |
