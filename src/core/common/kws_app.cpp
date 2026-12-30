@@ -27,6 +27,9 @@ extern "C" {
 #include "ble_services/file_transfer.h"
 #include "ble_services/kws_state_service.h"
 #include "error.h"
+#include "fall_alert.h"
+#include "fall_app.h"
+#include "motor_app.h"
 #include "kws_app.h"
 #include "kws_config.h"
 #include "kws_edge_labels.h"
@@ -420,6 +423,43 @@ static void request_kws_inference(bool run) {
     show_kws_inference(cur_kws_edge_state);
 }
 
+/* Edge learning started from another use case (fall detection or motor monitoring).
+ *
+ * Those use cases and edge learning cannot share the AKD1500: only the keyword
+ * model can learn. So switching edge learning on while one of them runs stops
+ * it, programs the keyword model and opens class selection, and when edge
+ * learning ends, however it ends, keyword spotting is released and that use case
+ * starts again. fall_swap_active is true from the moment the keyword model is up
+ * until that restore starts, and kws_app_release() clears it, so a use case
+ * started from the phone in the meantime is never undone by a restore.
+ * swap_use says which use case to give the AKD1500 back to. */
+enum swap_use { SWAP_NONE = 0, SWAP_FALL, SWAP_MOTOR };
+static enum swap_use swap_use_running(void) {
+    if (fall_app_is_running()) {
+        return SWAP_FALL;
+    }
+    if (motor_app_is_running()) {
+        return SWAP_MOTOR;
+    }
+    return SWAP_NONE;
+}
+static void swap_use_stop(enum swap_use use) {
+    if (use == SWAP_FALL) {
+        fall_app_stop();
+    } else if (use == SWAP_MOTOR) {
+        motor_app_stop();
+    }
+}
+static int swap_use_start(enum swap_use use) {
+    return use == SWAP_FALL ? fall_app_start() : use == SWAP_MOTOR ? motor_app_start() : -EINVAL;
+}
+static enum swap_use swap_use_from = SWAP_NONE;
+static volatile bool fall_swap_active = false;
+static void fall_swap_enter_handler(struct k_work* work);
+static void fall_swap_restore_handler(struct k_work* work);
+static K_WORK_DEFINE(fall_swap_enter_work, fall_swap_enter_handler);
+static K_WORK_DEFINE(fall_swap_restore_work, fall_swap_restore_handler);
+
 /* The single writer of cur_kws_edge_state.
  *
  * The learning session's wake reference is taken per utterance in
@@ -472,6 +512,13 @@ static void kws_set_edge_state(uint32_t next) {
          * cancel waits for an instance that is already running. */
         k_work_cancel_delayable(&learn_speech_end_work);
         k_work_cancel(&learn_process_work);
+    }
+
+    /* Edge learning begun from fall detection is over: put fall detection back,
+     * off this thread, since it reprograms the AKD1500. */
+    if (fall_swap_active && (prev == STATE_LEARN_SELECT || prev == STATE_LEARNING) &&
+        (next == STATE_INFERENCE || next == STATE_STOPPED)) {
+        k_work_submit(&fall_swap_restore_work);
     }
 }
 
@@ -1075,6 +1122,8 @@ static void end_edge_learning_for_install(void) {
 }
 
 extern "C" bool kws_app_release(void) {
+    /* Whoever takes the AKD1500 now owns it: no restore of fall detection. */
+    fall_swap_active = false;
     end_edge_learning_for_install();
     bool was_running = kws_app_running;
     kws_app_stop();
@@ -1673,7 +1722,10 @@ static void kws_post_processing(uint32_t dma_time, uint32_t inf_time) {
         }
         /* KWS data is sent only when BLE is connected and the KWS application
          * is deployed */
-        if (is_ble_connected() && event_flag) {
+        /* While a fall's voice check waits for a keyword it takes the keyword, and sends the
+         * phone its one message itself. */
+        if (!fall_alert_on_keyword(name, confidence * 100.0f) && is_ble_connected() &&
+            event_flag) {
             send_event(CMD_DEPLOY_START, name, confidence * 100.0f);
         }
         last_trigger_time_ms = time_ms();
@@ -2668,8 +2720,71 @@ static int cmd_app(const struct shell* shell, size_t argc, char** argv) {
 
     return 0;
 }
+/* Stop the running use case, bring up the keyword model and open class selection.
+ * When the keyword model cannot be programmed or cannot learn, the use case is
+ * started again as it was. */
+static void fall_swap_enter_handler(struct k_work* work) {
+    ARG_UNUSED(work);
+
+    enum swap_use use = swap_use_running();
+    if (use == SWAP_NONE || fall_alert_is_active()) {
+        return;
+    }
+    swap_use_stop(use);
+    int rc = kws_app_start();
+    if (rc == 0 && !is_el_model) {
+        LOG_ERR("the keyword model cannot learn, the running use case continues");
+        rc = -ENOTSUP;
+    }
+    if (rc != 0) {
+        LOG_ERR("edge learning from fall detection failed (%d)", rc);
+        kws_app_release();
+        rc = swap_use_start(use);
+        if (rc != 0) {
+            LOG_ERR("the use case could not be restarted (%d)", rc);
+        }
+        kws_state_report();
+        return;
+    }
+    swap_use_from = use;
+    fall_swap_active = true;
+    switch_mode(STATE_LEARN_SELECT);
+}
+
+/* Edge learning begun from another use case has ended: release keyword spotting
+ * and start that use case again. */
+static void fall_swap_restore_handler(struct k_work* work) {
+    ARG_UNUSED(work);
+
+    if (!fall_swap_active) {
+        return;
+    }
+    fall_swap_active = false;
+    kws_app_release();
+    int rc = swap_use_start(swap_use_from);
+    if (rc != 0) {
+        LOG_ERR("the use case could not be restarted after edge learning (%d)", rc);
+    } else {
+        LOG_INF("edge learning ended, the use case is running again");
+    }
+    kws_state_report();
+}
+
 void edge_learning_cmd_process(uint8_t value) {
     LOG_INF("cur_kws_edge_state %d", cur_kws_edge_state);
+    if (fall_alert_is_active()) {
+        /* The keyword model is up only to hear a call for help after a fall. */
+        LOG_WRN("edge learning is not available while a fall is being confirmed");
+        return;
+    }
+    if (!kws_owns_akida && value == USER_INPUT_LP(0) && swap_use_running() != SWAP_NONE) {
+        /* Switching edge learning on from fall detection or motor monitoring:
+         * swap to the keyword model. Reprogramming the AKD1500 takes seconds, so
+         * not on the BT RX thread this arrives on. */
+        LOG_INF("edge learning from a use case: swapping to the keyword model");
+        k_work_submit(&fall_swap_enter_work);
+        return;
+    }
     if (!kws_owns_akida) {
         LOG_ERR("edge learning needs the keyword model on the AKD1500");
         return;

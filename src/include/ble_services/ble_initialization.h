@@ -57,7 +57,8 @@ typedef enum {
     CMD_KWS_STATE = 15,
     CMD_IMU_CALIBRATE = 16,
     CMD_ANOMALY_RESULT = 17,
-    CMD_ANOMALY_MAP = 18
+    CMD_ANOMALY_MAP = 18,
+    CMD_FALL_ALERT = 19
 } command_type_t;
 
 /* Structure representing a parsed command frame received from the host.
@@ -119,6 +120,29 @@ int ble_init(void);
  */
 void send_pcm_wave(const int16_t* samples, uint16_t n_samples);
 
+/**
+ * @brief Queue one live vibration frame for the phone: 'B', 0x0E, seq u16, n u16,
+ *        then n signed 16-bit milli-g samples, little endian. n must be 32
+ *        (MOTOR_VIB_FRAME). Never blocks and drops the frame when the queue is
+ *        full, so the capture thread may call it. The BLE send runs on its own
+ *        thread.
+ */
+void send_vib_wave(const int16_t* mg, uint16_t n);
+
+/**
+ * @brief Send the one message the voice check after a fall ends with, as command 19:
+ *        "19:fall+<keyword>,<fall %>,<keyword %>,<reason>" when a call for help was heard, or
+ *        "19:fall,<fall %>,0.00,<reason>" when not.
+ *
+ * @param keyword        The keyword heard, or NULL or "" for none.
+ * @param fall_conf_pct  Fall confidence, percent.
+ * @param kw_conf_pct    Keyword confidence, percent, 0 with no keyword.
+ * @param reason         "kw" a keyword was heard, "window" the window ended with none, "hold" the
+ *                       hold timer ran out first, "swap" the keyword model could not be loaded.
+ */
+void send_fall_alert(const char* keyword, float fall_conf_pct, float kw_conf_pct,
+                     const char* reason);
+
 /* Users of the fast link: a 15 ms connection interval with every connection
  * event attended. Without any, the board asks for the relaxed link in
  * CONFIG_BT_PERIPHERAL_PREF_*. */
@@ -167,4 +191,4 @@ void send_event(int cmd, const char* label, float value);
  * @param calibrated  Whether the IMU is calibrated.
  */
 void send_imu_calibration(bool calibrated);
-#endif /* BLE_INITIALIZATION_H */
+#endif /* BLE_INITIALIZATION_H */

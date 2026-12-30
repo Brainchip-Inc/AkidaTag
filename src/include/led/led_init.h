@@ -76,6 +76,7 @@ typedef enum {
     LED_INFERENCE_KWS = BIT(0),     /**< Keyword spotting */
     LED_INFERENCE_FALL = BIT(1),    /**< Fall detection */
     LED_INFERENCE_ANOMALY = BIT(2), /**< Anomaly detection */
+    LED_INFERENCE_MOTOR = BIT(3),   /**< Motor monitoring */
 } led_inference_t;
 
 /**

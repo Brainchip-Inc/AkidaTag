@@ -74,8 +74,12 @@ target_sources(app PRIVATE
 	core/common/model_slot.cpp
 	core/common/fall_app.cpp
 	core/common/anomaly_app.cpp
+	core/common/motor_app.cpp
+	core/common/fall_alert.cpp
+	core/common/motor/motor_features.c
 	core/common/anomaly_core.c
 	core/interface/imu/imu.c
+	core/interface/imu/imu_motor.c
 )
 if(CONFIG_CAMERA_ENABLE_THREAD)
     target_sources(app PRIVATE

@@ -23,6 +23,7 @@ extern "C" {
 #include "kws_app.h"
 #include "led_init.h"
 #include "model_slot.h"
+#include "motor_app.h"
 }
 
 LOG_MODULE_REGISTER(anomaly_app, LOG_LEVEL_INF);
@@ -276,6 +277,9 @@ extern "C" void anomaly_app_send_map(void) {
 extern "C" int anomaly_app_start(void) {
     int rc = 0;
 
+    /* Motor monitoring holds the AKD1500 until it is stopped. */
+    motor_app_stop();
+
     k_mutex_lock(&state_lock, K_FOREVER);
     if (!running) {
         const bool loaded = model_slot_loaded() == MODEL_SLOT_ANOMALY && model_ready;
@@ -330,6 +334,7 @@ extern "C" void anomaly_app_stop(void) {
 
 extern "C" int anomaly_app_install(void) {
     anomaly_app_stop();
+    motor_app_stop();
     kws_app_release();
     k_mutex_lock(&state_lock, K_FOREVER);
     const int rc = program_anomaly_model();

@@ -19,6 +19,11 @@
  * Rejected, with a log line, when the loaded model cannot learn, except that
  * 0 still ends edge learning when it is on.
  *
+ * While fall detection runs, a 0 does not go to the state machine: it swaps to the
+ * keyword model, which is the only one that can learn, and opens class selection.
+ * When edge learning ends, keyword spotting is released and fall detection starts
+ * again (see fall_swap_* in kws_app.cpp).
+ *
  * @param value Input code: 0 toggles edge learning, which also works while the
  *              application is stopped and resumes inference on exit only if
  *              it was running; 1 starts learning, 2 resets every learned

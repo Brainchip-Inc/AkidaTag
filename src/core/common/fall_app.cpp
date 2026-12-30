@@ -12,12 +12,14 @@
 extern "C" {
 #include "ble_services/ble_initialization.h"
 #include "error.h"
+#include "fall_alert.h"
 #include "fall_app.h"
 #include "gpio/gpio.h"
 #include "imu_h/imu.h"
 #include "kws_app.h"
 #include "led_init.h"
 #include "model_slot.h"
+#include "motor_app.h"
 }
 
 LOG_MODULE_REGISTER(fall_app, LOG_LEVEL_INF);
@@ -218,7 +220,8 @@ static void report_fall(float probability) {
     falls_detected++;
     last_event_ms = k_uptime_get();
     LOG_INF("Fall detected (%.1f%%)", (double)(probability * 100.0f));
-    if (is_ble_connected() && event_flag) {
+    /* The voice check, when it takes the fall, sends the phone one message of its own. */
+    if (!fall_alert_on_fall(probability * 100.0f) && is_ble_connected() && event_flag) {
         send_event(CMD_DEPLOY_START, "fall", probability * 100.0f);
     }
 #ifdef CONFIG_AKIDATAG_BOARD
@@ -294,7 +297,17 @@ static void calibration_handler(struct k_work* work) {
 }
 
 extern "C" int fall_app_start(void) {
+    /* A start from outside ends a voice check that is open. */
+    fall_alert_cancel();
+    return fall_app_resume();
+}
+
+extern "C" int fall_app_resume(void) {
     int rc = 0;
+
+    /* Motor monitoring owns the IMU and the AKD1500 until it is stopped. Stopped before taking
+     * state_lock, as its stop waits on work that must not wait on ours. */
+    motor_app_stop();
 
     k_mutex_lock(&state_lock, K_FOREVER);
     if (!running) {
@@ -320,6 +333,12 @@ extern "C" int fall_app_start(void) {
 }
 
 extern "C" void fall_app_stop(void) {
+    /* A stop from outside ends a voice check that is open. */
+    fall_alert_cancel();
+    fall_app_pause();
+}
+
+extern "C" void fall_app_pause(void) {
     struct k_work_sync sync;
 
     k_mutex_lock(&state_lock, K_FOREVER);
@@ -348,6 +367,7 @@ extern "C" int fall_app_install(void) {
     float scores[FALL_APP_CLASS_COUNT];
 
     fall_app_stop();
+    motor_app_stop();
     kws_app_release();
 
     k_mutex_lock(&state_lock, K_FOREVER);

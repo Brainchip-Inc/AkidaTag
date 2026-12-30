@@ -30,6 +30,7 @@
 extern "C" {
 #endif
 #include "anomaly_app.h"
+#include "motor_app.h"
 #include "ble_services/ble_initialization.h"
 #include "ble_services/file_transfer.h"
 #include "boot_manager.h"
@@ -412,6 +413,7 @@ static bool kws_ran_before_transfer;
 extern "C" void file_transfer_prepare_model(void) {
     fall_app_stop();
     anomaly_app_stop();
+    motor_app_stop();
     kws_ran_before_transfer = kws_app_release();
 }
 
@@ -420,6 +422,10 @@ extern "C" void file_transfer_prepare_model(void) {
 extern "C" int file_transfer_install_model(int slot) {
     fall_app_stop();
     anomaly_app_stop();
+    motor_app_stop();
+    if (slot == MODEL_SLOT_MOTOR) {
+        return motor_app_install();
+    }
     if (slot == MODEL_SLOT_FALL) {
         return fall_app_install();
     }

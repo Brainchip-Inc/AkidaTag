@@ -7,6 +7,7 @@
 #include "anomaly_app.h"
 #include "anomaly_core.h"
 #include "fall_app.h"
+#include "motor_app.h"
 #include "kws_app.h"
 #include "kws_config.h"
 #include "led_init.h"
@@ -124,6 +125,11 @@ static const char fall_app_id[] = "fall";
 
 static const char fall_app_name[] = "Fall Detection";
 static const char fall_app_description[] = "Detects a fall from the accelerometer and gyroscope";
+
+static const char motor_app_id[] = "motor";
+static const char motor_app_name[] = "Motor Monitoring";
+static const char motor_app_description[] =
+    "Judges a motor Normal or Abnormal from its vibration and rotation";
 
 static const char anomaly_app_id[] = "anomaly";
 static const char anomaly_app_name[] = "Anomaly Detection";
@@ -492,6 +498,61 @@ void send_pcm_wave(const int16_t* samples, uint16_t n_samples) {
         clean_frames = 0;
     }
 }
+/* ==================== LIVE VIBRATION STREAM ====================
+ * Binary frame 'B', 0x0E, seq u16, n u16, n x int16 (little endian, milli-g),
+ * n = MOTOR_VIB_FRAME, MOTOR_VIB_RATE_HZ samples per second. The IMU capture
+ * thread only drops a frame into vib_msgq (never blocks, drops when full); this
+ * thread does the BLE send, which can wait on the link. */
+#define VIB_CMD 0x0E
+#define VIB_FRAME_N 32 /* must equal MOTOR_VIB_FRAME in imu_motor.h */
+#define VIB_FRAME_LEN (WAVE_HEADER_LEN + VIB_FRAME_N * 2)
+#define VIB_SEND_TRIES 20
+
+struct vib_item {
+    int16_t s[VIB_FRAME_N];
+};
+K_MSGQ_DEFINE(vib_msgq, sizeof(struct vib_item), 8, 4);
+
+static void vib_tx_thread(void* a, void* b, void* c) {
+    ARG_UNUSED(a);
+    ARG_UNUSED(b);
+    ARG_UNUSED(c);
+    static uint8_t buf[VIB_FRAME_LEN];
+    uint16_t seq = 0;
+    struct vib_item it;
+    while (1) {
+        k_msgq_get(&vib_msgq, &it, K_FOREVER);
+        if (!current_conn || !notifications_enabled) {
+            continue;
+        }
+        buf[0] = WAVE_MAGIC;
+        buf[1] = VIB_CMD;
+        buf[2] = (uint8_t)(seq & 0xFF);
+        buf[3] = (uint8_t)(seq >> 8);
+        buf[4] = (uint8_t)(VIB_FRAME_N & 0xFF);
+        buf[5] = (uint8_t)(VIB_FRAME_N >> 8);
+        seq++;
+        memcpy(&buf[WAVE_HEADER_LEN], it.s, sizeof(it.s));
+        /* Wait a little for a free notification buffer, then give the frame up. */
+        for (int i = 0; i < VIB_SEND_TRIES; i++) {
+            if (nus_try_send(buf, VIB_FRAME_LEN) == 0) {
+                break;
+            }
+            k_msleep(5);
+        }
+    }
+}
+K_THREAD_DEFINE(vib_tx_tid, 1536, vib_tx_thread, NULL, NULL, NULL, 8, 0, 0);
+
+void send_vib_wave(const int16_t* mg, uint16_t n) {
+    if (n != VIB_FRAME_N || !current_conn || !notifications_enabled) {
+        return;
+    }
+    struct vib_item it;
+    memcpy(it.s, mg, sizeof(it.s));
+    (void)k_msgq_put(&vib_msgq, &it, K_NO_WAIT); /* full: drop this frame */
+}
+
 #ifdef CONFIG_AKIDATAG_BOARD
 /**
  * @brief Send current value data to phone for real-time monitoring
@@ -536,6 +597,41 @@ void send_event(int cmd, const char* label, float value) {
         LOG_INF("Event sent: cmd=%d label=\"%s\" value=%.2f", cmd, label, (double)value);
     }
 }
+void send_fall_alert(const char* keyword, float fall_conf_pct, float kw_conf_pct,
+                     const char* reason) {
+    char data_part[DATA_PART_SIZE];
+    const bool with_keyword = keyword != NULL && keyword[0] != '\0';
+    const bool with_reason = reason != NULL && reason[0] != '\0';
+
+    /* The longest this gets is about 55 bytes, well inside DATA_PART_SIZE. */
+    int n;
+    if (with_keyword) {
+        n = snprintf(data_part, sizeof(data_part), "%d:fall+%s,%.2f,%.2f", CMD_FALL_ALERT, keyword,
+                     (double)fall_conf_pct, (double)kw_conf_pct);
+    } else {
+        n = snprintf(data_part, sizeof(data_part), "%d:fall,%.2f,%.2f", CMD_FALL_ALERT,
+                     (double)fall_conf_pct, 0.0);
+    }
+    if (n > 0 && (size_t)n < sizeof(data_part) && with_reason) {
+        n += snprintf(data_part + n, sizeof(data_part) - (size_t)n, ",%s", reason);
+    }
+    if (n <= 0 || (size_t)n >= sizeof(data_part) - 1U) {
+        LOG_ERR("Fall alert frame does not fit (%d bytes)", n);
+        return;
+    }
+    data_part[n] = '\r';
+    data_part[n + 1] = '\0';
+
+    int err = send_single_frame(data_part);
+    if (err) {
+        LOG_ERR("Failed to send the fall alert (err=%d)", err);
+    } else {
+        LOG_INF("Fall alert sent: %s (fall %.2f%%, keyword %.2f%%, reason %s)",
+                with_keyword ? keyword : "no keyword", (double)fall_conf_pct,
+                (double)(with_keyword ? kw_conf_pct : 0.0f), with_reason ? reason : "-");
+    }
+}
+
 /**
  * @brief Sends an acknowledgment response to the mobile app
  *
@@ -608,6 +704,7 @@ static void send_app_card(const char* name, const char* card_description, uint32
 
 static void send_fall_info(void);
 static void send_anomaly_info(void);
+static void send_motor_info(void);
 
 /* The cards beside Keyword Spotting, which is the card a payload naming none of these means.
  * A new use case adds its row here. */
@@ -624,6 +721,8 @@ static const struct app_card {
      fall_app_stop, send_fall_info},
     {anomaly_app_id, anomaly_app_name, anomaly_app_description, MODEL_SLOT_ANOMALY,
      anomaly_app_start, anomaly_app_stop, send_anomaly_info},
+    {motor_app_id, motor_app_name, motor_app_description, MODEL_SLOT_MOTOR, motor_app_start,
+     motor_app_stop, send_motor_info},
 };
 
 /**
@@ -728,6 +827,21 @@ static void send_anomaly_info(void) {
         ANOMALY_APP_CLASS_LABELS,
         "0",
         anomaly_app_id,
+    };
+    send_burst(CMD_APP_INFO, values, ARRAY_SIZE(values));
+}
+
+/**
+ * @brief Send the CMD_APP_INFO reply for the Motor Monitoring card.
+ */
+static void send_motor_info(void) {
+    const char* const values[] = {
+        motor_app_name,
+        STRINGIFY(MOTOR_APP_INPUT_H) " x " STRINGIFY(MOTOR_APP_INPUT_W) " x 3",
+        STRINGIFY(MOTOR_APP_CLASS_COUNT),
+        MOTOR_APP_CLASS_LABELS,
+        "0",
+        motor_app_id,
     };
     send_burst(CMD_APP_INFO, values, ARRAY_SIZE(values));
 }

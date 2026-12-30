@@ -36,12 +36,13 @@ Akida from the correct flash slot.
  * @brief Model storage slots, one per use case.
  *
  * A package's model name selects its slot: `kws` stores into MODEL_SLOT_KWS and
- * `fall` into MODEL_SLOT_FALL and `anomaly` into MODEL_SLOT_ANOMALY.
+ * `fall` into MODEL_SLOT_FALL `anomaly` into MODEL_SLOT_ANOMALY and `motor` into MODEL_SLOT_MOTOR.
  */
 enum model_slot {
     MODEL_SLOT_KWS = 0,
     MODEL_SLOT_FALL = 1,
     MODEL_SLOT_ANOMALY = 2,
+    MODEL_SLOT_MOTOR = 3,
     MODEL_SLOT_COUNT,
 };
 

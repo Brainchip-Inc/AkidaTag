@@ -31,7 +31,22 @@ extern "C" {
 int fall_app_start(void);
 
 /**
+ * @brief Start fall detection as fall_app_start() does, without ending a voice check that is open.
+ *
+ * For the voice check itself, which swaps back to fall detection when it is done. See
+ * fall_alert.h.
+ */
+int fall_app_resume(void);
+
+/**
+ * @brief Stop fall detection as fall_app_stop() does, without ending a voice check that is open.
+ */
+void fall_app_pause(void);
+
+/**
  * @brief Stop fall detection and power the IMU down. Starts nothing else.
+ *
+ * Also ends a voice check that is open, see fall_alert.h.
  *
  * Waits for an inference in progress to finish.
  */

@@ -1,4 +1,5 @@
 #include "imu_h/imu.h"
+#include "imu_h/imu_motor.h"
 #include <stdlib.h>
 #if IS_ENABLED(CONFIG_WDT_ENABLE)
 #include "watchdog_h/watchdog.h"
@@ -657,6 +658,9 @@ int imu_configure(uint8_t odr, uint8_t acc_fs, uint8_t gyro_fs) {
     if (!atomic_get(&imu_ready)) {
         return -ENODEV;
     }
+    if (imu_motor_capture_is_active()) {
+        return -EBUSY; /* motor monitoring owns the sensor settings */
+    }
     if (odr > IMU_ODR_MAX || acc_fs > IMU_ACC_FS_MAX || gyro_fs > IMU_GYRO_FS_MAX) {
         return -EINVAL;
     }
@@ -717,7 +721,7 @@ int imu_calibrate(void) {
     int16_t low[IMU_CHANNELS];
     int16_t high[IMU_CHANNELS];
 
-    if (atomic_get(&stream_active)) {
+    if (atomic_get(&stream_active) || imu_motor_capture_is_active()) {
         return -EBUSY;
     }
     if (imu_acc_fs != ISM_XL_FS_8G) {
@@ -769,6 +773,9 @@ int imu_stream_start(imu_sample_cb_t cb) {
     ARG_UNUSED(cb);
     return -ENOTSUP;
 #else
+    if (imu_motor_capture_is_active()) {
+        return -EBUSY; /* motor monitoring owns the sensor */
+    }
     stream_cb = cb;
     atomic_set(&stream_restart, 1);
     atomic_set(&stream_active, 1);
@@ -797,7 +804,8 @@ static void ism330_power_down(void) {
 
 void imu_stream_stop(void) {
     atomic_clear(&stream_active);
-    if (atomic_get(&imu_ready)) {
+    /* A stopping fall detector must not power the sensor down under motor monitoring. */
+    if (atomic_get(&imu_ready) && !imu_motor_capture_is_active()) {
         ism330_power_down();
     }
 }
